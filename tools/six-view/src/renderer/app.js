@@ -40,6 +40,13 @@ const paneGroupOf = new Map();
 let activeGroup = '';
 /** Panes that belong to another tab than the one showing. */
 const offTab = new Set();
+/** Panes of this tab that are on a page other than the one showing. */
+const offPage = new Set();
+/** Which page of the tab is showing, and the tab + group it was chosen on. */
+let pageIndex = 0;
+let pageKey = '';
+/** The last thing the main process sent, so a page change can redraw from it. */
+let lastBootstrap = null;
 /** The latest X account check, as the main process reported it. */
 let xStatus = null;
 
@@ -78,7 +85,8 @@ function applyMaximized() {
   grid.classList.toggle('is-maximized', Boolean(maximizedSiteId));
   for (const [id, pane] of panes) {
     const outOfGroup = Boolean(activeGroup) && paneGroupOf.get(id) !== activeGroup;
-    const hidden = offTab.has(id) || (maximizedSiteId ? id !== maximizedSiteId : outOfGroup);
+    const away = offTab.has(id) || offPage.has(id);
+    const hidden = away || (maximizedSiteId ? id !== maximizedSiteId : outOfGroup);
     pane.root.classList.toggle('is-hidden', hidden);
     pane.root.classList.toggle('is-maximized-pane', id === maximizedSiteId);
   }
@@ -98,6 +106,7 @@ function renderGroups(config) {
   groupBar.textContent = '';
   groupBar.hidden = groups.length === 0;
   activeGroup = groups.includes(config.activeGroup) ? config.activeGroup : '';
+  if (groups.length === 0) return;
 
   const label = document.createElement('span');
   label.className = 'groups-label';
@@ -173,8 +182,63 @@ function applyXStatus(status) {
   }
 }
 
+/**
+ * Split the tab's panes into pages and say which are on the page showing.
+ * The page chips sit in the same bar as the groups: both choose which of the
+ * tab's panes are on screen.
+ */
+function renderPages(config, candidates) {
+  const perPage = Number(config.layout && config.layout.perPage) || 0;
+  const pages = [];
+  if (perPage > 0) {
+    for (let at = 0; at < candidates.length; at += perPage) pages.push(candidates.slice(at, at + perPage));
+  } else {
+    pages.push(candidates);
+  }
+
+  // A page belongs to the tab and group it was chosen on.
+  const key = `${config.activePageSet}|${activeGroup}`;
+  if (key !== pageKey) {
+    pageKey = key;
+    pageIndex = 0;
+  }
+  pageIndex = Math.min(Math.max(0, pageIndex), Math.max(0, pages.length - 1));
+
+  offPage.clear();
+  pages.forEach((page, index) => {
+    if (index !== pageIndex) page.forEach((site) => offPage.add(site.id));
+  });
+
+  if (pages.length > 1) {
+    groupBar.hidden = false;
+    const label = document.createElement('span');
+    label.className = 'groups-label pages-label';
+    label.textContent = 'ページ';
+    groupBar.appendChild(label);
+
+    let from = 1;
+    pages.forEach((page, index) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'group-chip page-chip';
+      chip.textContent = `${from}〜${from + page.length - 1}`;
+      chip.title = `${from} 番から ${from + page.length - 1} 番のパネルを表示します`;
+      if (index === pageIndex) chip.classList.add('is-active');
+      chip.addEventListener('click', () => {
+        if (index === pageIndex) return;
+        pageIndex = index;
+        if (lastBootstrap) render(lastBootstrap);
+      });
+      groupBar.appendChild(chip);
+      from += page.length;
+    });
+  }
+
+  return pages[pageIndex] || [];
+}
+
 function toggleMaximized(siteId) {
-  if (offTab.has(siteId)) return;
+  if (offTab.has(siteId) || offPage.has(siteId)) return;
   maximizedSiteId = maximizedSiteId === siteId ? null : siteId;
   applyMaximized();
 }
@@ -237,7 +301,7 @@ function wireAddressBar(pane, site) {
   urlInput.addEventListener('blur', close);
 }
 
-function buildPane(site, index, partition, url) {
+function buildPane(site, index, partition, url, label) {
   const fragment = paneTemplate.content.cloneNode(true);
   const root = fragment.querySelector('.pane');
 
@@ -299,14 +363,16 @@ function buildPane(site, index, partition, url) {
   wireAddressBar(pane, site);
   panes.set(site.id, pane);
   grid.appendChild(root);
-  updatePaneShell(pane, site, partition, url);
+  updatePaneShell(pane, site, partition, url, label);
   return pane;
 }
 
 /** Update everything except the webview itself. */
-function updatePaneShell(pane, site, partition, url) {
-  pane.els.name.textContent = site.name;
-  pane.els.name.title = site.name;
+function updatePaneShell(pane, site, partition, url, label) {
+  // On another tab the pane is a different account and goes by that account.
+  const shownName = label || site.name;
+  pane.els.name.textContent = shownName;
+  pane.els.name.title = shownName === site.name ? site.name : `${shownName}（パネル: ${site.name}）`;
   pane.els.private.hidden = !site.incognito;
   pane.els.group.hidden = !site.group;
   pane.els.group.textContent = site.group || '';
@@ -539,9 +605,8 @@ function renderEmptyTab(config, shown) {
 }
 
 function render(bootstrap) {
+  lastBootstrap = bootstrap;
   const { config, partitions } = bootstrap;
-
-  grid.style.setProperty('--columns', String(bootstrap.columns || 3));
   document.querySelector('.brand-mark').textContent = String(
     config.sites.filter((site) => onActiveTab(config, site)).length
   );
@@ -570,6 +635,18 @@ function render(bootstrap) {
   }
   if (maximizedSiteId && offTab.has(maximizedSiteId)) maximizedSiteId = null;
   renderGroups(config);
+  const candidates = config.sites.filter(
+    (site) => site.enabled !== false && !offTab.has(site.id) && (!activeGroup || (site.group || '') === activeGroup)
+  );
+  const onPage = renderPages(config, candidates);
+  if (maximizedSiteId && offPage.has(maximizedSiteId)) maximizedSiteId = null;
+
+  // The grid is shaped by the panes actually on screen.
+  const explicit = Number(config.layout && config.layout.columns) || 0;
+  const auto = (bootstrap.autoColumns || {})[onPage.length] || Math.ceil(Math.sqrt(Math.max(1, onPage.length)));
+  grid.style.setProperty('--columns', String(explicit >= 1 ? explicit : auto));
+
+  const labels = bootstrap.paneLabels || {};
   const sets = Array.isArray(config.pageSets) ? config.pageSets : [];
   const homeTab = sets.find((set) => !set.url) || sets[0] || { id: '', name: 'ホーム' };
   const onHomeTab = !config.activePageSet || config.activePageSet === homeTab.id;
@@ -586,7 +663,7 @@ function render(bootstrap) {
     const url = (bootstrap.paneUrls && bootstrap.paneUrls[site.id]) || '';
     let pane = panes.get(site.id);
     if (!pane) {
-      pane = buildPane(site, index, partition, url);
+      pane = buildPane(site, index, partition, url, labels[site.id]);
       // Put a new pane in its own place rather than at the end, so a pane that
       // was closed and reopened comes back where it was. Panes already on
       // screen are never moved: detaching a webview reloads the page inside it.
@@ -594,11 +671,12 @@ function render(bootstrap) {
       if (at && at !== pane.root) grid.insertBefore(pane.root, at);
     }
     pane.els.index.textContent = String(number || index + 1);
-    updatePaneShell(pane, site, partition, url);
-    // Only the tab and group on screen are loaded. A pane of another tab or
+    updatePaneShell(pane, site, partition, url, labels[site.id]);
+    // Only the tab, group and page on screen are loaded. A pane of another tab or
     // group gives its page back - its login lives in its session, so it comes
     // back signed in.
-    const inGroup = !offTab.has(site.id) && (!activeGroup || (site.group || '') === activeGroup);
+    const inGroup =
+      !offTab.has(site.id) && !offPage.has(site.id) && (!activeGroup || (site.group || '') === activeGroup);
     if (inGroup) syncPaneContent(pane, site, partition, url);
     else unloadPane(pane);
 
@@ -625,8 +703,8 @@ function render(bootstrap) {
   renderClosedBar(closed);
   renderEmptyTab(config, shown);
 
-  if (focusedSiteId && offTab.has(focusedSiteId)) focusedSiteId = null;
-  const firstShown = visible.find((site) => !offTab.has(site.id));
+  if (focusedSiteId && (offTab.has(focusedSiteId) || offPage.has(focusedSiteId))) focusedSiteId = null;
+  const firstShown = onPage[0];
   if (!focusedSiteId && firstShown) setFocused(firstShown.id);
   applyMaximized();
   if (xStatus) applyXStatus(xStatus);

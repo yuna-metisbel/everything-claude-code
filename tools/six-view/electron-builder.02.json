@@ -1,6 +1,6 @@
 {
   "appId": "com.sixview.msns",
-  "productName": "02View",
+  "productName": "MultiView",
   "extraMetadata": {
     "name": "zerotwoview",
     "sixviewBrand": "msns"
@@ -27,7 +27,7 @@
     "oneClick": false,
     "allowToChangeInstallationDirectory": true,
     "createDesktopShortcut": true,
-    "shortcutName": "02View"
+    "shortcutName": "MultiView"
   },
   "linux": {
     "icon": "assets/icon-02.png",

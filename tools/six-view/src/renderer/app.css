@@ -208,6 +208,26 @@ body {
   border-color: var(--border-strong);
 }
 
+.pages-label {
+  margin-left: 14px;
+}
+
+.groups-label:first-child {
+  margin-left: 0;
+}
+
+.page-chip {
+  min-width: 64px;
+  font-weight: 600;
+}
+
+.page-chip.is-active {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+  font-weight: 700;
+}
+
 .group-chip.is-active {
   border-color: var(--ok);
   background: var(--ok);

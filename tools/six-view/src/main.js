@@ -20,8 +20,13 @@ const { SecretStore } = require('./lib/secret-store');
 const {
   LEGACY_TELEGRAM_SECRET_ID,
   SITE_PRESETS,
+  AUTO_COLUMNS,
+  credentialSlotId,
   credentialSlotIds,
   currentPageSet,
+  isHomePageSet,
+  isXUrl,
+  tabIsOwnSite,
   getBrand,
   getPageSet,
   normalizeUrl,
@@ -51,8 +56,9 @@ const BRAND = getBrand(
 );
 
 // Naming the app before it is ready is what gives each flavour its own
-// userData directory, so their configs and credential vaults never mix.
-app.setName(BRAND.appName);
+// userData directory, so their configs and credential vaults never mix. A
+// renamed flavour keeps its first name here (see storageName).
+app.setName(BRAND.storageName || BRAND.appName);
 
 const RUN_ID = Date.now().toString(36);
 /** Ignore a second auto-login for the same URL within this window. */
@@ -650,9 +656,45 @@ function openAnalyticsWindow() {
 // IPC
 // ---------------------------------------------------------------------------
 
+/**
+ * What a pane is called on the tab that is showing.
+ *
+ * On its own tab a pane goes by its own name. On another tab it is a different
+ * account - "02 キャスト1" on the X tab is really an X account - so it goes by
+ * that account's ID, and the tab reads as one list instead of a mix of names.
+ */
+function paneLabel(site, handles) {
+  const set = currentPageSet(config);
+  if (!set || isHomePageSet(set) || site.keepPage || tabIsOwnSite(site, set)) return site.name;
+
+  const savedId = (setId) => {
+    const entry = secrets ? secrets.get(credentialSlotId(site.id, setId)) : null;
+    return entry && entry.username ? String(entry.username).trim() : '';
+  };
+
+  let id = savedId(set.id);
+  if (!id && isXUrl(set.url)) {
+    // Every X tab (X itself, the developer console) is the same X account.
+    for (const other of config.pageSets) {
+      if (!id && other.id !== set.id && isXUrl(other.url)) id = savedId(other.id);
+    }
+    if (!id) id = handles.get(site.id) || '';
+  }
+  if (!id) return site.name;
+  return isXUrl(set.url) && !id.includes('@') ? `@${id}` : id;
+}
+
 function bootstrapPayload() {
+  const handles = new Map();
+  const xStatus = xService ? xService.status() : null;
+  for (const account of (xStatus && xStatus.accounts) || []) {
+    if (account.handle) handles.set(account.siteId, account.handle);
+  }
+
   return {
     config,
+    paneLabels: Object.fromEntries(config.sites.map((site) => [site.id, paneLabel(site, handles)])),
+    autoColumns: AUTO_COLUMNS,
     partitions: Object.fromEntries(config.sites.map((site) => [site.id, partitionForSite(site, RUN_ID)])),
     // Where each pane points under the tab that is selected. The renderer
     // builds its panes from this rather than from site.url, so a tab change

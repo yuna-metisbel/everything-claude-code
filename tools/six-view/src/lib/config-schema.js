@@ -21,6 +21,13 @@ const AUTO_COLUMNS = { 1: 1, 2: 2, 3: 3, 4: 2, 5: 3, 6: 3, 7: 4, 8: 4, 9: 3, 10:
 
 const CONFIG_VERSION = 1;
 
+/**
+ * Panes shown at once. A tab with more than this is split into pages, so
+ * sixteen accounts are two screens of eight rather than one wall of sixteen.
+ * 0 means "all of them on one screen".
+ */
+const DEFAULT_PER_PAGE = 8;
+
 /** Sites the tool ships with, in pane order (top row first). */
 const DEFAULT_SITE_PRESETS = [
   { id: 'venry', name: 'Venry', url: 'https://mrvenrey.jp/' },
@@ -79,7 +86,11 @@ const BRANDS = {
   },
   msns: {
     id: 'msns',
-    appName: '02View',
+    appName: 'MultiView',
+    // The app was first shipped as "02View". The storage name decides where
+    // settings live and which keychain entry guards the saved passwords, so it
+    // keeps the old name: renaming the app must not lose anyone's logins.
+    storageName: '02View',
     pageSets: [
       { id: HOME_PAGE_SET_ID, name: '02', url: '' },
       { id: 'x', name: 'X', url: 'https://x.com/login' },
@@ -471,10 +482,13 @@ function resolveColumns(config) {
   // Closed panes are not in the grid, so they must not shape it either; nor do
   // panes of another tab, or of a group that is not being shown.
   const group = (config && config.activeGroup) || '';
-  const count =
+  const onScreen =
     config && Array.isArray(config.sites)
       ? config.sites.filter((site) => paneOnTab(config, site) && (!group || site.group === group)).length
       : 0;
+  // A tab split into pages shows one page at a time, so a page shapes the grid.
+  const perPage = config && config.layout ? Number(config.layout.perPage) || 0 : 0;
+  const count = perPage > 0 ? Math.min(perPage, onScreen) : onScreen;
   if (Number.isFinite(explicit) && explicit >= 1 && explicit <= MAX_PANES) return Math.floor(explicit);
   return AUTO_COLUMNS[count] || Math.ceil(Math.sqrt(Math.max(1, count)));
 }
@@ -483,7 +497,7 @@ function createDefaultConfig(brandId = DEFAULT_BRAND) {
   return {
     version: CONFIG_VERSION,
     window: { width: 1680, height: 1020, x: null, y: null, maximized: true },
-    layout: { columns: 0 },
+    layout: { columns: 0, perPage: DEFAULT_PER_PAGE },
     startup: { openAtLogin: false },
     defaults: { zoomFactor: 0.67, userAgent: '' },
     pageSets: normalizePageSets(null, brandId),
@@ -543,7 +557,13 @@ function normalizeConfig(raw, brandId = DEFAULT_BRAND) {
   return {
     version: CONFIG_VERSION,
     window: normalizeWindow(source.window),
-    layout: { columns: clampNumber(Math.floor(Number(layout.columns) || 0), 0, MAX_PANES, 0) },
+    layout: {
+      columns: clampNumber(Math.floor(Number(layout.columns) || 0), 0, MAX_PANES, 0),
+      perPage:
+        layout.perPage === undefined || layout.perPage === null
+          ? DEFAULT_PER_PAGE
+          : clampNumber(Math.floor(Number(layout.perPage) || 0), 0, MAX_PANES, DEFAULT_PER_PAGE),
+    },
     startup: { openAtLogin: toBoolean(startup.openAtLogin, false) },
     defaults: {
       zoomFactor: clampNumber(defaults.zoomFactor, 0.25, 2, 0.67),
@@ -689,6 +709,8 @@ module.exports = {
   MIN_PANES,
   MAX_PANES,
   CONFIG_VERSION,
+  DEFAULT_PER_PAGE,
+  AUTO_COLUMNS,
   DEFAULT_SITE_PRESETS,
   SITE_PRESETS,
   createDefaultConfig,

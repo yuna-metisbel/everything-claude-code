@@ -233,3 +233,5 @@ xvfb-run -a npx electron --no-sandbox <ハーネスのパス>
 - 見た目は白地・角なし・マゼンタに統一（投稿分析ウィンドウは未変更）。
 - テストは 72 件（`node tests/tools/six-view.test.js`）。README の Telegram / DM の説明は古いまま。
 - 入れ替え前の設定は `~/Library/Application Support/02View/config.backup-2026-11-30.json`、旧アプリは `~/.Trash/ファイル整理_2026-11-30/Applications/02View.app`。
+- **ページ分けと名前（追加）**: 1画面に出すのは `layout.perPage` 個まで（初期値 8、0 でページに分けない）。多いタブは「1〜8」「9〜16」のボタンで切り替え。列数もそのページの数で決まる。ほかのタブでは、パネル名の代わりにそのタブで保存したログイン ID（X なら @ID）を出す（`paneLabel()`）。このときユーザーの設定の列数を 5 列から「自動」に変えた。
+- **アプリ名を MultiView に変更（2026-11-30）**: 見える名前（ウィンドウ・Dock・アプリ名）は `MultiView`（`/Applications/MultiView.app`）。保存先とキーチェーンの名前を決める `app.setName()` には `storageName: '02View'` を渡すので、設定は `~/Library/Application Support/02View/` のまま、保存済みパスワードもそのまま読める（自動ログインで確認済み）。appId は `com.sixview.msns` のまま。

@@ -717,7 +717,7 @@ function render(bootstrap) {
     presetSelect.appendChild(option);
   }
 
-  // 02View and SixView share this window, so the name has to follow the build.
+  // MultiView and SixView share this window, so the name has to follow the build.
   if (bootstrap.appName) {
     document.querySelectorAll('.brand-name').forEach((el) => {
       el.textContent = bootstrap.appName;
@@ -734,6 +734,20 @@ function render(bootstrap) {
   columns.addEventListener('change', () => {
     if (!currentConfig.layout) currentConfig.layout = {};
     currentConfig.layout.columns = Number(columns.value);
+  });
+
+  const perPage = document.getElementById('per-page');
+  const perPageNow = Number(currentConfig.layout && currentConfig.layout.perPage) || 0;
+  if (!Array.from(perPage.options).some((option) => Number(option.value) === perPageNow)) {
+    const option = document.createElement('option');
+    option.value = String(perPageNow);
+    option.textContent = `${perPageNow} 個`;
+    perPage.insertBefore(option, perPage.lastElementChild);
+  }
+  perPage.value = String(perPageNow);
+  perPage.addEventListener('change', () => {
+    if (!currentConfig.layout) currentConfig.layout = {};
+    currentConfig.layout.perPage = Number(perPage.value);
   });
 
   const openAtLogin = document.getElementById('open-at-login');

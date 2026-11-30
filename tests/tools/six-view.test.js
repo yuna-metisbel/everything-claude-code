@@ -90,7 +90,9 @@ async function runTests() {
 
   if (test('the 02 build flavour ships one shop and seven cast panes plus X', () => {
     const brand = schema.getBrand('msns');
-    assert.strictEqual(brand.appName, '02View');
+    assert.strictEqual(brand.appName, 'MultiView');
+    // Renamed from 02View: settings and saved logins stay where they were.
+    assert.strictEqual(brand.storageName, '02View');
 
     const config = schema.createDefaultConfig('msns');
     assert.strictEqual(config.sites.length, 9);
@@ -874,6 +876,8 @@ async function runTests() {
 
   if (test('a closed pane leaves the grid without reshaping it around a gap', () => {
     const config = schema.createDefaultConfig('msns');
+    // All on one screen: this is about closed panes, not about pages.
+    config.layout.perPage = 0;
     assert.strictEqual(config.sites.length, 9);
     assert.strictEqual(schema.resolveColumns(config), 3, 'nine panes read as 3 x 3');
 
@@ -885,6 +889,24 @@ async function runTests() {
     assert.strictEqual(schema.resolveColumns(config), 2);
   })) passed++; else failed++;
 
+
+  if (test('a tab with more panes than a page holds is shaped by one page', () => {
+    const config = schema.createDefaultConfig('msns');
+    assert.strictEqual(config.layout.perPage, schema.DEFAULT_PER_PAGE, 'a new config is split into pages');
+    assert.strictEqual(schema.resolveColumns(config), 4, 'nine panes in pages of eight read as 4 x 2');
+
+    // An older config with no page size gets the default, not "everything".
+    const old = schema.normalizeConfig({ layout: { columns: 0 }, sites: config.sites }, 'msns');
+    assert.strictEqual(old.layout.perPage, schema.DEFAULT_PER_PAGE);
+
+    // 0 is kept: it is a real choice, "no pages".
+    const all = schema.normalizeConfig({ layout: { perPage: 0 }, sites: config.sites }, 'msns');
+    assert.strictEqual(all.layout.perPage, 0);
+    assert.strictEqual(schema.resolveColumns(all), 3);
+
+    const clamped = schema.normalizeConfig({ layout: { perPage: 999 }, sites: config.sites }, 'msns');
+    assert.strictEqual(clamped.layout.perPage, schema.MAX_PANES);
+  })) passed++; else failed++;
 
   if (test('the open/closed state survives being written and read back', () => {
     const config = schema.createDefaultConfig('sixview');
