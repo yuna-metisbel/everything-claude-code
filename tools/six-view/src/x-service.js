@@ -18,7 +18,6 @@ const {
   buildXScrollScript,
   buildXStateScript,
   classifyXState,
-  isXProblem,
   mergePosts,
 } = require('./lib/x-scripts');
 const { xAccountSites } = require('./lib/config-schema');
@@ -43,7 +42,6 @@ class XService {
    *   getSite: (siteId: string) => object|null,
    *   openWindow: (site: object) => { contents: object, loadURL: (url: string) => Promise<void>, close: () => void },
    *   hasLoginCookie?: (site: object) => Promise<boolean|null>,
-   *   announce?: (text: string) => Promise<any>,
    *   onStatus?: (status: object) => void,
    *   origin?: string,
    *   wait?: (ms: number) => Promise<void>,
@@ -76,7 +74,7 @@ class XService {
 
   get watchConfig() {
     const config = this.deps.getConfig();
-    return (config && config.xWatch) || { enabled: false, intervalMinutes: 60, notify: false };
+    return (config && config.xWatch) || { enabled: false, intervalMinutes: 60 };
   }
 
   /** Start (or restart, after a settings change) the regular check. */
@@ -190,8 +188,9 @@ class XService {
   }
 
   /**
-   * Keep what a check found, and tell Telegram when an account goes wrong or
-   * comes back. "Couldn't tell" is never news: a slow page is not a ban.
+   * Keep what a check found. The window shows it: a red badge on the pane and
+   * a count on the status button. "Couldn't tell" never replaces the last
+   * definite answer: a slow page is not a ban.
    */
   async record(site, found) {
     const before = this.states.get(site.id);
@@ -202,19 +201,6 @@ class XService {
     const known = found.state === 'unknown' ? was : found.state;
     this.states.set(site.id, { state: found.state, known, handle, checkedAt: Date.now() });
     this.emitStatus();
-
-    if (found.state === 'unknown') return;
-    if (was === found.state) return;
-    const wentWrong = isXProblem(found.state);
-    const cameBack = found.state === 'ok' && isXProblem(was);
-    if (!wentWrong && !cameBack) return;
-    if (!this.watchConfig.notify || !this.deps.announce) return;
-
-    const who = handle ? `${site.name}（@${handle}）` : site.name;
-    const text = wentWrong
-      ? `02View: ${who} が「${X_STATE_LABELS[found.state]}」になっています。確認してください。`
-      : `02View: ${who} は「正常」に戻りました。`;
-    await this.deps.announce(text);
   }
 
   /**

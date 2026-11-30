@@ -9,7 +9,7 @@
  * and whether it worked is established by reading the page again afterwards.
  */
 
-const { HELPERS } = require('./dm-script');
+const { HELPERS } = require('./picker-script');
 
 /**
  * Is this element off?

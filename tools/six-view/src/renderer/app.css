@@ -1,19 +1,27 @@
+/*
+ * Light, square and high-contrast: white ground, ink text, one vivid accent.
+ * No rounded corners anywhere, and the window stays light whatever the OS says.
+ */
 :root {
-  --bg: #11131a;
-  --bg-panel: #1a1d26;
-  --bg-head: #222634;
-  --border: #2e3342;
-  --text: #e8ebf2;
-  --text-dim: #8b93a7;
-  --accent: #4f8cff;
-  --accent-dim: #2b4b87;
-  --danger: #ff6b6b;
-  --ok: #3ddc97;
-  --warn: #ffc14d;
+  color-scheme: light;
+  --bg: #ffffff;
+  --bg-panel: #ffffff;
+  --bg-head: #f3f3f3;
+  --bg-bar: #fafafa;
+  --border: #b9b9b9;
+  --border-strong: #1a1a1a;
+  --text: #1a1a1a;
+  --text-dim: #5a5a5a;
+  --accent: #e4007f;
+  --accent-dark: #b80066;
+  --danger: #e60012;
+  --ok: #00963c;
+  --warn: #c75b00;
 }
 
 * {
   box-sizing: border-box;
+  border-radius: 0;
 }
 
 [hidden] {
@@ -31,8 +39,8 @@ body {
   flex-direction: column;
   background: var(--bg);
   color: var(--text);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Kaku Gothic ProN",
-    "Yu Gothic UI", Meiryo, sans-serif;
+  font-family: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic UI",
+    Meiryo, sans-serif;
   font-size: 13px;
   overflow: hidden;
 }
@@ -40,12 +48,11 @@ body {
 /* --- top bar --- */
 .topbar {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  align-items: stretch;
   gap: 12px;
-  padding: 6px 12px;
-  background: var(--bg-head);
-  border-bottom: 1px solid var(--border);
+  padding: 0 10px 0 12px;
+  background: var(--bg);
+  border-bottom: 2px solid var(--border-strong);
   flex: 0 0 auto;
 }
 
@@ -53,172 +60,323 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-weight: 600;
+  font-weight: 700;
+  flex: 0 0 auto;
 }
 
 .brand-mark {
   display: inline-grid;
   place-items: center;
-  width: 22px;
+  min-width: 22px;
   height: 22px;
-  border-radius: 6px;
-  background: var(--accent);
+  padding: 0 4px;
+  background: var(--text);
   color: #fff;
   font-size: 12px;
   font-weight: 700;
 }
 
 /*
- * The tabs that point every pane at one page. They sit beside the brand rather
- * than with the buttons on the right, because they say what is on screen now,
- * not what pressing them does.
+ * The tabs. They say what is on screen now - 02, X, Google - so they look like
+ * tabs (joined to the line under the bar), not like the buttons on the right.
  */
 .page-sets {
   display: flex;
-  gap: 4px;
+  align-items: flex-end;
+  gap: 2px;
+  padding-top: 6px;
   margin-right: auto;
   overflow-x: auto;
   scrollbar-width: none;
 }
 
 .page-set {
-  padding: 5px 14px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: transparent;
+  min-width: 84px;
+  padding: 8px 18px 7px;
+  border: 2px solid var(--border);
+  border-bottom: none;
+  background: var(--bg-head);
   color: var(--text-dim);
-  font-size: 12px;
+  font-size: 14px;
+  font-weight: 600;
   font-family: inherit;
   white-space: nowrap;
   cursor: pointer;
 }
 
 .page-set:hover {
-  background: #303648;
   color: var(--text);
+  border-color: var(--border-strong);
 }
 
 .page-set.is-active {
   background: var(--accent);
   border-color: var(--accent);
   color: #fff;
+  font-weight: 700;
+}
+
+.page-set-count {
+  margin-left: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 0;
+  flex: 0 0 auto;
+}
+
+.btn {
+  padding: 5px 12px;
+  border: 1px solid var(--border-strong);
+  background: #fff;
+  color: var(--text);
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn:hover {
+  background: #ececec;
+}
+
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
   font-weight: 600;
 }
 
-.groups {
-  display: flex;
-  gap: 4px;
-  overflow-x: auto;
-  scrollbar-width: none;
+.btn-primary:hover {
+  background: var(--accent-dark);
+  border-color: var(--accent-dark);
 }
 
-.group-chip {
-  padding: 4px 12px;
-  border: 1px dashed var(--border);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--text-dim);
+#open-xstatus.has-problem {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: #fff;
+  font-weight: 700;
+}
+
+/* --- bars under the top bar --- */
+.groups,
+.deal-bar,
+.xstatus-bar,
+.closed-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 12px;
+  background: var(--bg-bar);
+  border-bottom: 1px solid var(--border);
   font-size: 12px;
-  font-family: inherit;
+  flex: 0 0 auto;
+}
+
+.groups-label,
+.deal-title,
+.deal-status,
+.xstatus-title,
+.xstatus-note,
+.closed-label {
+  color: var(--text-dim);
+}
+
+.group-chip,
+.xstatus-chip,
+.closed-chip {
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  background: #fff;
+  color: var(--text);
+  font: inherit;
   white-space: nowrap;
   cursor: pointer;
 }
 
-.group-chip.is-active {
-  border-style: solid;
-  border-color: var(--ok);
-  color: var(--ok);
-  font-weight: 600;
+.group-chip:hover,
+.xstatus-chip:hover,
+.closed-chip:hover {
+  border-color: var(--border-strong);
 }
 
-.deal-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 8px 12px;
-  background: #1b1e26;
-  border-bottom: 1px solid #262b36;
-  font-size: 12px;
+.group-chip.is-active {
+  border-color: var(--ok);
+  background: var(--ok);
+  color: #fff;
+  font-weight: 700;
 }
 
 .deal-bar textarea {
   flex: 1 1 420px;
   min-height: 64px;
   padding: 6px 8px;
-  border: 1px solid #39404f;
-  border-radius: 6px;
-  background: #232834;
+  border: 1px solid var(--border-strong);
+  background: #fff;
   color: var(--text);
   font: 12px/1.4 ui-monospace, monospace;
 }
 
-.deal-title,
-.deal-status {
-  color: var(--text-dim);
-}
-
-.xstatus-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 6px 12px;
-  background: #1b1e26;
-  border-bottom: 1px solid #262b36;
-  font-size: 12px;
-}
-
-.xstatus-title {
-  color: var(--text-dim);
-}
-
-.xstatus-list {
+.xstatus-list,
+.closed-list {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
 
-.xstatus-chip {
-  padding: 3px 10px;
-  border-radius: 999px;
-  border: 1px solid #39404f;
-  background: #232834;
-  color: #d7dce6;
-  cursor: pointer;
-  font: inherit;
-}
-
 .xstatus-chip.is-ok {
-  border-color: #2a6b52;
+  border-color: var(--ok);
+  color: var(--ok);
 }
 
 .xstatus-chip.is-problem {
   border-color: var(--danger);
-  background: #3a1f24;
-  color: #ffd2d2;
-  font-weight: 600;
+  background: var(--danger);
+  color: #fff;
+  font-weight: 700;
 }
 
-.xstatus-note {
+.notice {
+  flex: 0 0 auto;
+  padding: 7px 12px;
+  background: #fff3d6;
+  border-bottom: 1px solid var(--warn);
+  color: #7a3800;
+  font-size: 12px;
+}
+
+/* --- grid --- */
+.grid {
+  flex: 1 1 auto;
+  display: grid;
+  grid-template-columns: repeat(var(--columns, 3), minmax(0, 1fr));
+  grid-auto-rows: minmax(0, 1fr);
+  gap: 4px;
+  padding: 4px;
+  min-height: 0;
+  background: #d9d9d9;
+}
+
+.grid.is-maximized {
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: minmax(0, 1fr);
+}
+
+.grid-empty {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: #fff;
   color: var(--text-dim);
+  text-align: center;
 }
 
-#open-xstatus.has-problem {
-  border-color: var(--danger);
-  color: var(--danger);
-  font-weight: 600;
+.grid-empty strong {
+  color: var(--text);
+  font-size: 15px;
+}
+
+.pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  /* The header lays itself out by the pane's own width, not the window's. */
+  container-type: inline-size;
+}
+
+.pane.is-hidden {
+  display: none;
+}
+
+.pane.is-focused {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+/*
+ * The header is two groups: what the pane is (number, name, address) and its
+ * buttons. On a wide pane they share one line. On a narrow one the buttons drop
+ * to a line of their own, so none of them is ever pushed out of sight - with
+ * five panes across, the old single line cut off everything past "zoom in".
+ */
+.pane-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  padding: 3px 6px;
+  background: var(--bg-head);
+  border-bottom: 1px solid var(--border);
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.pane-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.pane-index {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 3px;
+  background: var(--text);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  flex: 0 0 auto;
+}
+
+.pane-name {
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 150px;
+  min-width: 36px;
+  flex: 0 1 auto;
+}
+
+.pane-badge {
+  padding: 1px 6px;
+  border: 1px solid var(--text-dim);
+  background: #fff;
+  color: var(--text-dim);
+  font-size: 10px;
+  white-space: nowrap;
+  flex: 0 0 auto;
 }
 
 .pane-badge.pane-group {
-  background: #1f3a30;
+  border-color: var(--ok);
   color: var(--ok);
 }
 
 .pane-badge.pane-xstate.is-problem {
+  border-color: var(--danger);
   background: var(--danger);
   color: #fff;
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .pane-memo {
@@ -231,133 +389,15 @@ body {
   flex: 0 1 auto;
 }
 
-.topbar-actions {
-  display: flex;
-  gap: 8px;
-}
-
-.btn {
-  padding: 5px 12px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: #262b3a;
-  color: var(--text);
-  font-size: 12px;
-  font-family: inherit;
-  cursor: pointer;
-}
-
-.btn:hover {
-  background: #303648;
-}
-
-.btn-primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #fff;
-}
-
-.btn-primary:hover {
-  background: #659bff;
-}
-
-.notice {
-  flex: 0 0 auto;
-  padding: 7px 12px;
-  background: #3a2d15;
-  border-bottom: 1px solid #5a441d;
-  color: var(--warn);
-  font-size: 12px;
-}
-
-/* --- grid --- */
-.grid {
-  flex: 1 1 auto;
-  display: grid;
-  grid-template-columns: repeat(var(--columns, 3), minmax(0, 1fr));
-  grid-auto-rows: minmax(0, 1fr);
-  gap: 6px;
-  padding: 6px;
-  min-height: 0;
-}
-
-.grid.is-maximized {
-  grid-template-columns: minmax(0, 1fr);
-  grid-auto-rows: minmax(0, 1fr);
-}
-
-.pane {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  background: var(--bg-panel);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  overflow: hidden;
-}
-
-.pane.is-hidden {
-  display: none;
-}
-
-.pane.is-focused {
-  border-color: var(--accent-dim);
-  box-shadow: 0 0 0 1px var(--accent-dim);
-}
-
-.pane-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 6px;
-  background: var(--bg-head);
-  border-bottom: 1px solid var(--border);
-  flex: 0 0 auto;
-  min-width: 0;
-}
-
-.pane-index {
-  display: inline-grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 5px;
-  background: #333a4d;
-  color: var(--text-dim);
-  font-size: 11px;
-  font-weight: 700;
-  flex: 0 0 auto;
-}
-
-.pane-name {
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 140px;
-  flex: 0 0 auto;
-}
-
-.pane-badge {
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: #3b2f52;
-  color: #c7aaff;
-  font-size: 10px;
-  flex: 0 0 auto;
-}
-
 .pane-status {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #4b5165;
+  width: 9px;
+  height: 9px;
+  background: #b9b9b9;
   flex: 0 0 auto;
 }
 
 .pane-status.is-loading {
-  background: var(--warn);
+  background: #ff9500;
 }
 
 .pane-status.is-ready {
@@ -378,33 +418,132 @@ body {
   text-overflow: ellipsis;
   direction: rtl;
   text-align: left;
+  cursor: text;
+}
+
+.pane-url-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 2px 6px;
+  border: 1px solid var(--border-strong);
+  background: #fff;
+  color: var(--text);
+  font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 .pane-buttons {
   display: flex;
+  align-items: center;
   gap: 1px;
   flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.pane-buttons-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  background: var(--border);
 }
 
 .icon-btn {
-  width: 22px;
+  width: 24px;
   height: 22px;
   display: grid;
   place-items: center;
   padding: 0;
-  border: none;
-  border-radius: 5px;
+  border: 1px solid transparent;
   background: transparent;
-  color: var(--text-dim);
-  font-size: 13px;
+  color: var(--text);
+  font-size: 14px;
   line-height: 1;
   font-family: inherit;
   cursor: pointer;
 }
 
+.icon-btn svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: square;
+}
+
 .icon-btn:hover {
-  background: #333a4d;
-  color: var(--text);
+  border-color: var(--border-strong);
+  background: #fff;
+}
+
+.icon-btn:disabled {
+  color: #b9b9b9;
+  cursor: default;
+}
+
+.icon-btn:disabled:hover {
+  border-color: transparent;
+  background: transparent;
+}
+
+/* The three "size" buttons are the ones people look for; they stand out. */
+.icon-btn.is-size {
+  border-color: var(--border-strong);
+  background: #fff;
+  font-weight: 700;
+}
+
+.icon-btn.is-size:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.icon-btn.is-maximize {
+  width: 28px;
+}
+
+.pane.is-maximized-pane .icon-btn.is-maximize {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.icon-btn .when-max,
+.pane.is-maximized-pane .icon-btn .when-normal {
+  display: none;
+}
+
+.pane.is-maximized-pane .icon-btn .when-max {
+  display: block;
+}
+
+/* Narrow pane: buttons take a full line of their own, spread edge to edge. */
+@container (max-width: 520px) {
+  .pane-info {
+    flex-basis: 100%;
+  }
+
+  .pane-buttons {
+    flex: 1 1 100%;
+    margin-left: 0;
+    justify-content: space-between;
+  }
+
+  .pane-buttons-sep {
+    display: none;
+  }
+
+  /* Share the line evenly, so the last button can never fall off the edge. */
+  .pane-buttons .icon-btn,
+  .pane-buttons .icon-btn.is-maximize {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 16px;
+  }
+
+  .pane-name {
+    max-width: 110px;
+  }
 }
 
 .pane-body {
@@ -435,7 +574,7 @@ body {
 
 .pane-empty-title {
   margin: 0;
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .pane-empty-text {
@@ -445,60 +584,6 @@ body {
   max-width: 260px;
 }
 
-/* Panes the user closed: kept out of the grid, one click away from coming back. */
-.closed-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 6px 12px;
-  background: #1b1e26;
-  border-bottom: 1px solid #262b36;
-  font-size: 12px;
-}
-
-.closed-label {
-  color: #8b93a7;
-}
-
-.closed-list {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.closed-chip {
-  border: 1px solid #39404f;
-  background: #232834;
-  color: #d7dcE6;
-  border-radius: 999px;
-  padding: 3px 10px;
-  font: inherit;
-  cursor: pointer;
-}
-
-.closed-chip:hover {
-  border-color: #5b6478;
-  background: #2c3341;
-}
-
-/* The address line doubles as an input once clicked. */
-.pane-url {
-  cursor: text;
-}
-
-.pane-url-input {
-  flex: 1 1 auto;
-  min-width: 0;
-  margin: 0 6px;
-  padding: 2px 6px;
-  border: 1px solid #4a5468;
-  border-radius: 4px;
-  background: #0d0f14;
-  color: #e8ebf2;
-  font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-
 /* Closed panes: reopen as they were, or hand the tile to a different site. */
 .closed-chip-group {
   display: inline-flex;
@@ -506,7 +591,7 @@ body {
 }
 
 .closed-chip-other {
-  color: #96a0b5;
+  color: var(--text-dim);
   padding: 3px 8px;
 }
 
@@ -517,18 +602,17 @@ body {
   flex-wrap: wrap;
   flex-basis: 100%;
   padding-top: 6px;
-  border-top: 1px solid #262b36;
+  border-top: 1px solid var(--border);
 }
 
 .reopen-title {
-  color: #d7dce6;
+  font-weight: 700;
 }
 
 .reopen-input {
-  background: #12141a;
-  border: 1px solid #39404f;
-  border-radius: 4px;
-  color: #e6e9f0;
+  background: #fff;
+  border: 1px solid var(--border-strong);
+  color: var(--text);
   font: inherit;
   padding: 3px 7px;
 }
@@ -542,9 +626,9 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: #96a0b5;
+  color: var(--text-dim);
 }
 
 .reopen-status {
-  color: #f0b05a;
+  color: var(--warn);
 }

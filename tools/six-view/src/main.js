@@ -18,8 +18,8 @@ const { app, BrowserWindow, ipcMain, session, shell, dialog, safeStorage } = req
 const { loadConfig, saveConfig, configPath } = require('./lib/config-store');
 const { SecretStore } = require('./lib/secret-store');
 const {
+  LEGACY_TELEGRAM_SECRET_ID,
   SITE_PRESETS,
-  TELEGRAM_SECRET_ID,
   credentialSlotIds,
   currentPageSet,
   getBrand,
@@ -33,9 +33,8 @@ const {
   resolveZoomFactor,
 } = require('./lib/config-schema');
 const { buildAutofillScript, buildDetectScript, loginForTab, shouldAutofill } = require('./lib/autofill');
-const { buildDmDetectScript } = require('./lib/dm-detect-script');
 const { buildBoostDetectScript } = require('./lib/boost-script');
-const { DmService } = require('./dm-service');
+const { buildPickerScript } = require('./lib/picker-script');
 const { BoostService } = require('./boost-service');
 const { XService } = require('./x-service');
 const { buildMenu } = require('./menu');
@@ -77,8 +76,6 @@ let config = null;
 let configError = null;
 /** @type {SecretStore|null} */
 let secrets = null;
-/** @type {DmService|null} */
-let dmService = null;
 let boostService = null;
 let xService = null;
 /** @type {BrowserWindow|null} */
@@ -318,8 +315,8 @@ async function detectLoginFields(siteId) {
 /**
  * Run a read-only detection script in a pane and hand back what it saw.
  *
- * Shared by the DM and boost detectors. Both only read, so unlike the pickers
- * this never brings the window forward and never has to survive a navigation:
+ * Used by the boost detector. It only reads, so unlike the picker this never
+ * brings the window forward and never has to survive a navigation:
  * if the page moves under it, the caller simply gets `script-error` and can
  * run it again.
  */
@@ -338,52 +335,27 @@ async function detectInPane(siteId, script, label) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// DM bridge
-// ---------------------------------------------------------------------------
-
-/** The bot token shares the credential vault; it is not a pane. */
-function readTelegramToken() {
-  const entry = secrets ? secrets.get(TELEGRAM_SECRET_ID) : null;
-  return entry && entry.password ? entry.password : '';
+/** Let the user click the element they mean, inside the real page. */
+async function pickInPane(siteId, options = {}) {
+  const pane = panes.get(siteId);
+  if (!pane || !pane.contents || pane.contents.isDestroyed()) {
+    return { ok: false, reason: 'pane-not-loaded' };
+  }
+  pane.contents.focus();
+  try {
+    const result = await pane.contents.executeJavaScript(buildPickerScript(options), true);
+    return result && typeof result === 'object' ? result : { ok: false, reason: 'no-result' };
+  } catch (err) {
+    log(`picker failed for ${siteId}: ${err.message}`);
+    return { ok: false, reason: 'script-error' };
+  }
 }
 
-/**
- * Ask before a reply typed in Telegram is posted into a customer's thread.
- * The safety net for "wrong window, wrong person" while the setup is new;
- * it can be switched off in settings once the bridge is trusted.
- */
-async function confirmBridgeSend(info) {
-  const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
-  const options = {
-    type: 'question',
-    buttons: ['送信しない', '送信する'],
-    defaultId: 1,
-    cancelId: 0,
-    message: `${info.siteName} / ${info.name} さんに送信しますか？`,
-    detail: info.text,
-  };
-  const choice = parent
-    ? await dialog.showMessageBox(parent, options)
-    : await dialog.showMessageBox(options);
-  return choice.response === 1;
-}
+// ---------------------------------------------------------------------------
+// Background helpers: the boost presser and the X account check
+// ---------------------------------------------------------------------------
 
-function createDmService() {
-  dmService = new DmService({
-    getConfig: () => config,
-    getSite: (siteId) => getSite(siteId),
-    getContents: (siteId) => {
-      const pane = panes.get(siteId);
-      return pane && pane.contents && !pane.contents.isDestroyed() ? pane.contents : null;
-    },
-    getToken: readTelegramToken,
-    confirmSend: confirmBridgeSend,
-    onStatus: (status) => sendToMain('dm:status', status),
-    log,
-  });
-  dmService.refresh();
-
+function createBoostService() {
   boostService = new BoostService({
     getConfig: () => config,
     getSite: (siteId) => getSite(siteId),
@@ -391,9 +363,6 @@ function createDmService() {
       const pane = panes.get(siteId);
       return pane && pane.contents && !pane.contents.isDestroyed() ? pane.contents : null;
     },
-    // Boost notices go out over the same bot as the DM bridge; nothing is
-    // routed back, so a reply to one of them is simply ignored.
-    announce: (text) => (dmService ? dmService.announce(text) : Promise.resolve({ ok: false })),
     onStatus: (status) => sendToMain('boost:status', status),
     log,
   });
@@ -448,7 +417,6 @@ function createXService() {
         return null;
       }
     },
-    announce: (text) => (dmService ? dmService.announce(text) : Promise.resolve({ ok: false })),
     onStatus: (status) => {
       sendToMain('x:status', status);
       sendToAnalytics('x:status', status);
@@ -696,8 +664,6 @@ function bootstrapPayload() {
     credentialStatus: secrets ? secrets.status(credentialSlotIds(config)) : {},
     encryptionAvailable: Boolean(secrets && secrets.isAvailable()),
     loginItemSupported: process.platform === 'darwin' || process.platform === 'win32',
-    telegramTokenStored: Boolean(secrets && secrets.has(TELEGRAM_SECRET_ID)),
-    dmStatus: dmService ? dmService.status() : null,
     appName: BRAND.appName,
     configPath: configPath(userDataDir),
     configError,
@@ -721,7 +687,6 @@ function registerIpc() {
 
     applyLoginItemSetting();
     setupPaneSessions();
-    if (dmService) dmService.refresh();
     if (boostService) boostService.refresh();
     if (xService) xService.refresh();
     sendToMain('app:config-changed', bootstrapPayload());
@@ -785,7 +750,6 @@ function registerIpc() {
     if (typeof patch.enabled === 'boolean') site.enabled = patch.enabled;
 
     config = saveConfig(userDataDir, config, BRAND.id);
-    if (dmService) dmService.refresh();
     if (boostService) boostService.refresh();
     sendToMain('app:config-changed', bootstrapPayload());
     return { ok: true };
@@ -797,7 +761,7 @@ function registerIpc() {
    * The chip in the closed bar reopens a pane as it was; this is the other
    * case - the tile is wanted, the site it used to hold is not. Unless the
    * caller asks to keep it, everything that belonged to the old site goes:
-   * its saved password, its cookies, its login and DM selectors.
+   * its saved password, its cookies, its login and boost selectors.
    */
   ipcMain.handle('pane:reopen-as', async (_event, payload) => {
     if (!payload || !payload.siteId) return { ok: false, reason: 'bad-request' };
@@ -822,7 +786,6 @@ function registerIpc() {
     }
 
     config = saveConfig(userDataDir, config, BRAND.id);
-    if (dmService) dmService.refresh();
     if (boostService) boostService.refresh();
     setupPaneSessions();
     sendToMain('app:config-changed', bootstrapPayload());
@@ -848,6 +811,9 @@ function registerIpc() {
     if (!set || set.id !== setId) return { ok: false, reason: 'unknown-set' };
 
     config.activePageSet = set.id;
+    // A group filter belongs to the tab it was chosen on; carried over, it
+    // could leave the new tab showing nothing.
+    config.activeGroup = '';
     config = saveConfig(userDataDir, config, BRAND.id);
 
     // A pane about to be pointed somewhere else must not have the page it is
@@ -857,8 +823,7 @@ function registerIpc() {
       pane.lastAutofillAt = 0;
     }
 
-    // Standing the watchers down (or bringing them back) is part of the switch.
-    if (dmService) dmService.refresh();
+    // Standing the boost presser down (or bringing it back) is part of the switch.
     if (boostService) boostService.refresh();
     sendToMain('app:config-changed', bootstrapPayload());
     return { ok: true, setId: config.activePageSet };
@@ -882,37 +847,20 @@ function registerIpc() {
     return clearPaneSession(payload.siteId);
   });
 
-  ipcMain.handle('dm:pick', (_event, payload) => {
-    if (!payload || !payload.siteId || !dmService) return { ok: false, reason: 'bad-request' };
+  ipcMain.handle('pane:pick', (_event, payload) => {
+    if (!payload || !payload.siteId) return { ok: false, reason: 'bad-request' };
     // Bring the main window forward: the user is about to click inside a pane.
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.focus();
-    return dmService.pick(payload.siteId, {
+    return pickInPane(payload.siteId, {
       label: payload.label || '',
       relativeTo: payload.relativeTo || '',
     });
-  });
-
-  /**
-   * Propose DM selectors for whatever the pane currently shows, so the usual
-   * setup is a button rather than eight picks. It reads only - nothing is
-   * clicked, sent or marked as read - and every field it fills stays editable.
-   */
-  ipcMain.handle('dm:detect', (_event, payload) => {
-    if (!payload || !payload.siteId) return { ok: false, reason: 'bad-request' };
-    return detectInPane(payload.siteId, buildDmDetectScript(), 'DM');
   });
 
   ipcMain.handle('boost:detect', (_event, payload) => {
     if (!payload || !payload.siteId) return { ok: false, reason: 'bad-request' };
     return detectInPane(payload.siteId, buildBoostDetectScript(), 'boost');
   });
-
-  ipcMain.handle('dm:scan', (_event, payload) => {
-    if (!payload || !payload.siteId || !dmService) return { ok: false, reason: 'bad-request' };
-    return dmService.scan(payload.siteId);
-  });
-
-  ipcMain.handle('dm:status', () => (dmService ? dmService.status() : null));
 
   /**
    * Press a pane's boost button now, from the settings window. It still
@@ -925,40 +873,6 @@ function registerIpc() {
   });
 
   ipcMain.handle('boost:status', () => (boostService ? boostService.status() : null));
-
-  ipcMain.handle('telegram:set-token', (_event, payload) => {
-    if (!secrets) return { ok: false, reason: 'bad-request' };
-    if (!secrets.isAvailable()) return { ok: false, reason: 'no-encryption' };
-    const token = payload && typeof payload.token === 'string' ? payload.token.trim() : '';
-    const ok = token
-      ? secrets.set(TELEGRAM_SECRET_ID, '', token)
-      : secrets.clear(TELEGRAM_SECRET_ID) || true;
-    if (dmService) dmService.refresh();
-    if (boostService) boostService.refresh();
-    sendToMain('app:config-changed', bootstrapPayload());
-    return { ok };
-  });
-
-  ipcMain.handle('telegram:discover-chat', (_event, payload) => {
-    if (!dmService) return { ok: false, reason: 'bad-request' };
-    const token =
-      payload && typeof payload.token === 'string' && payload.token.trim()
-        ? payload.token.trim()
-        : readTelegramToken();
-    return dmService.discoverChatId(token);
-  });
-
-  ipcMain.handle('telegram:test', async (_event, payload) => {
-    if (!dmService) return { ok: false, reason: 'bad-request' };
-    // An unsaved token in the form is tested as typed, so the user can verify
-    // before committing it to the vault.
-    const token =
-      payload && typeof payload.token === 'string' && payload.token.trim()
-        ? payload.token.trim()
-        : readTelegramToken();
-    const chatId = payload && payload.chatId ? String(payload.chatId).trim() : config.telegram.chatId;
-    return dmService.testToken(token, chatId);
-  });
 
   /** Show only one group's panes (or all of them, for ''). */
   ipcMain.handle('groups:switch', (_event, payload) => {
@@ -1033,10 +947,13 @@ if (!app.requestSingleInstanceLock()) {
     if (loaded.created) config = saveConfig(userDataDir, config, BRAND.id);
 
     secrets = new SecretStore(userDataDir, safeStorage);
+    // The Telegram link was removed; a bot token it left behind is of no use
+    // to anything, so it does not stay in the vault.
+    if (secrets.has(LEGACY_TELEGRAM_SECRET_ID)) secrets.clear(LEGACY_TELEGRAM_SECRET_ID);
 
     applyLoginItemSetting();
     setupPaneSessions();
-    createDmService();
+    createBoostService();
     createXService();
     registerIpc();
     buildMenu({
@@ -1065,7 +982,6 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.on('before-quit', () => {
-    if (dmService) dmService.stop();
     if (boostService) boostService.stop();
     if (xService) xService.stop();
   });

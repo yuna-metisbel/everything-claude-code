@@ -223,3 +223,13 @@ xvfb-run -a npx electron --no-sandbox <ハーネスのパス>
 - `.md` に絵文字を入れない（CI が落ちます）
 - 優奈さんへの説明は**日本語で、そのままコピペできる形**で。セレクタや JSON を手で書かせない
 - プッシュ先は `claude/dazzling-mayer-stwiza` 固定。他のブランチに押さない
+
+## 2026-11-30 の変更（タブ・拡大ボタン・設定画面・Telegram 削除）
+
+- **タブ**: 上のタブは「02 / X / Google」（02 ビルドの初期値）。パネルに `onlyTab`（そのタブだけに出す。空なら全タブ）を追加。X のアカウント用パネルは `onlyTab: "x"`。判定は `paneOnTab()`、列数もそのタブのパネル数で決まる。タブを切り替えるとグループの絞り込みは解除される。
+- **パネルの見出し**: 幅が狭いとき（520px 以下）はボタンが2段目に回る（CSS のコンテナクエリ）。以前は5列にすると「＋」より右のボタンが切れて見えなかった。拡大ボタンは SVG。
+- **設定画面**: 左に項目（見た目 / 上のタブ / パネルとログイン / X アカウント）。パネルは折りたたみ、開くとログイン ID・パスワードが上にある。細かい項目は「くわしい設定」の中。
+- **Telegram 連携と DM の通知・返信は削除**（`dm-service.js` `lib/telegram.js` `lib/dm-bridge.js` `lib/dm-script.js` `lib/dm-detect-script.js`）。クリックで場所を指定する部品だけ `lib/picker-script.js` に残した（ブーストで使う）。起動時に、保存されていたボットのトークンを消す。X の状態チェックとブーストの通知は画面表示だけ。
+- 見た目は白地・角なし・マゼンタに統一（投稿分析ウィンドウは未変更）。
+- テストは 72 件（`node tests/tools/six-view.test.js`）。README の Telegram / DM の説明は古いまま。
+- 入れ替え前の設定は `~/Library/Application Support/02View/config.backup-2026-11-30.json`、旧アプリは `~/.Trash/ファイル整理_2026-11-30/Applications/02View.app`。

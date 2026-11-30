@@ -48,7 +48,7 @@ function classifyXState(snapshot) {
   return 'unknown';
 }
 
-/** Words for the status line and the Telegram message. */
+/** Words for the status line. */
 const X_STATE_LABELS = {
   ok: '正常',
   'logged-out': 'ログアウト',

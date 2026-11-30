@@ -19,6 +19,57 @@ let encryptionAvailable = false;
 let credentialStatus = {};
 let savedPageSets = [];
 let presets = [];
+/** Pane cards the user has opened, so a redraw does not fold them shut. */
+const openSiteIds = new Set();
+
+/** Sizes offered for a pane's contents, as the percentage people think in. */
+const ZOOM_CHOICES = [0.5, 0.6, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5];
+
+function zoomLabel(value) {
+  return `${Math.round(value * 100)}%`;
+}
+
+/**
+ * Fill a size <select>. A value that is not one of the usual steps (typed into
+ * an older version of this window) keeps its own entry rather than being
+ * silently rounded.
+ */
+function fillZoomSelect(select, current, inheritLabel) {
+  select.textContent = '';
+  if (inheritLabel) {
+    const option = document.createElement('option');
+    option.value = '0';
+    option.textContent = inheritLabel;
+    select.appendChild(option);
+  }
+  const values = ZOOM_CHOICES.slice();
+  const now = Number(current) || 0;
+  if (now > 0 && !values.some((value) => Math.abs(value - now) < 0.001)) values.push(now);
+  values.sort((a, b) => a - b);
+  for (const value of values) {
+    const option = document.createElement('option');
+    option.value = String(value);
+    option.textContent = value === 1 ? '100%（そのまま）' : zoomLabel(value);
+    select.appendChild(option);
+  }
+  select.value = String(now);
+}
+
+/** Does this address open X? */
+function isXUrl(url) {
+  return /(^|\.)(x|twitter)\.com$/.test(hostOf(url));
+}
+
+/** The id of the tab that opens X, or '' when there is none. */
+function xTabId() {
+  const tab = (currentConfig.pageSets || []).find((set) => isXUrl(set.url));
+  return tab ? tab.id : '';
+}
+
+/** Tabs a pane can be tied to: the first one, and every one with a page. */
+function usableTabs() {
+  return (currentConfig.pageSets || []).filter((set, index) => index === 0 || set.url);
+}
 
 /** Copy a pane so a second account on the same site gets its own session. */
 function duplicateSite(site, takenIds) {
@@ -43,6 +94,8 @@ function blankSite(takenIds, preset = {}) {
     enabled: true,
     incognito: false,
     keepPage: false,
+    // An X pane belongs on the X tab; anything else starts on every tab.
+    onlyTab: isXUrl(preset.url || '') ? xTabId() : '',
     group: '',
     memo: '',
     zoomFactor: 0,
@@ -55,18 +108,6 @@ function blankSite(takenIds, preset = {}) {
       submitSelector: '',
       autoSubmit: false,
       delayMs: 600,
-    },
-    dm: {
-      enabled: false,
-      openSelector: '',
-      rowSelector: '',
-      nameSelector: '',
-      previewSelector: '',
-      unreadSelector: '',
-      inputSelector: '',
-      sendSelector: '',
-      backSelector: '',
-      intervalSeconds: 90,
     },
   };
 }
@@ -99,6 +140,7 @@ function flash(message, isError = false) {
 
 function readInput(input) {
   if (input.type === 'checkbox') return input.checked;
+  if (input.dataset.type === 'number') return Number(input.value) || 0;
   if (input.type === 'number') return input.value === '' ? 0 : Number(input.value);
   return input.value;
 }
@@ -113,13 +155,14 @@ function writeInput(input, value) {
 
 function renderCredStatus(creds, hasCredential) {
   const status = creds.querySelector('.cred-status');
+  status.classList.toggle('is-ok', Boolean(hasCredential) && encryptionAvailable);
   if (!encryptionAvailable) {
     status.textContent = 'この環境では保存できません（Cookie によるログイン保持のみ利用できます）。';
     return;
   }
   status.textContent = hasCredential
-    ? '保存済み — 上書きするには入力して「認証情報を保存」を押してください。'
-    : '未登録 — ID とパスワードを入力して「認証情報を保存」を押してください。';
+    ? '保存済みです。変えるときは、入力して「ログイン情報を保存」を押してください。'
+    : 'まだ保存されていません。ID とパスワードを入力して「ログイン情報を保存」を押してください。';
 }
 
 const PICK_PROBLEMS = {
@@ -132,16 +175,6 @@ const PICK_PROBLEMS = {
   'bad-request': 'ページを読み取れませんでした。',
 };
 
-const SCAN_PROBLEMS = {
-  'not-configured': '「1件の行」がまだ指定されていません。',
-  'pane-not-loaded': 'パネルがまだ読み込まれていません。',
-  'no-row-selector': '「1件の行」がまだ指定されていません。',
-  'open-not-found': '「DM を開くボタン」が見つかりません。指定し直してください。',
-  'no-rows': 'メッセージの行が見つかりません。DM 一覧を表示した状態で試してください。',
-  busy: '読み取り中です。少し待ってから試してください。',
-  'script-error': 'ページを読み取れませんでした。',
-};
-
 /**
  * Wire every "指定" button under one section: the user clicks the real element
  * inside the pane and its selector is recorded.
@@ -150,7 +183,7 @@ const SCAN_PROBLEMS = {
  * one selector works for every conversation in the list.
  */
 function wirePickerRows(root, site, status) {
-  root.querySelectorAll('.dm-pick').forEach((rowEl) => {
+  root.querySelectorAll('.pick-row').forEach((rowEl) => {
     const field = rowEl.dataset.pick;
     const input = rowEl.querySelector(`[data-field="${field}"]`);
     const relativeField = rowEl.dataset.relative;
@@ -158,12 +191,12 @@ function wirePickerRows(root, site, status) {
     rowEl.querySelector('[data-action="pick"]').addEventListener('click', async () => {
       const relativeTo = relativeField ? getPath(site, relativeField) || '' : '';
       if (relativeField && !relativeTo) {
-        status.textContent = '先に「1件の行」を指定してください。';
+        status.textContent = '先に、もとになる場所を指定してください。';
         return;
       }
 
       status.textContent = 'パネルの中の場所をクリックしてください（Esc で中止）。';
-      const picked = await window.sixview.dmPick(site.id, rowEl.dataset.label || '', relativeTo);
+      const picked = await window.sixview.panePick(site.id, rowEl.dataset.label || '', relativeTo);
 
       if (!picked || !picked.ok) {
         status.textContent = PICK_PROBLEMS[picked && picked.reason] || '指定できませんでした。';
@@ -189,89 +222,6 @@ const DETECT_PROBLEMS = {
   'no-result': 'ページを読み取れませんでした。',
   'bad-request': 'ページを読み取れませんでした。',
 };
-
-/**
- * Fill a selector field from a detection result.
- *
- * A guess never overwrites something already set: a field the user picked by
- * hand is the one that was verified against the real page, so it wins.
- */
-function fillSelector(card, site, field, value) {
-  if (!value || getPath(site, field)) return false;
-  const input = card.querySelector(`[data-field="${field}"]`);
-  if (!input) return false;
-  writeInput(input, value);
-  setPath(site, field, value);
-  return true;
-}
-
-/** Japanese for what a detection pass managed to fill in. */
-function describeDmDetection(found, filled) {
-  if (filled === 0) {
-    return found.screen === 'list'
-      ? '新しく埋まった欄はありません（すでに指定済みのようです）。'
-      : '新しく埋まった欄はありません。メッセージ一覧を表示して、もう一度押してください。';
-  }
-  if (found.screen === 'list') {
-    const sample = found.sample || {};
-    const read = sample.name || sample.preview
-      ? `先頭は「${sample.name || '名前なし'} / ${sample.preview || '本文なし'}」と読めました。`
-      : '';
-    return `一覧から ${found.rows} 件の行を見つけ、${filled} か所を埋めました。${read}`
-      + '次に会話を1つ開いて、もう一度押してください。';
-  }
-  return `${filled} か所を埋めました（返信側）。「保存して反映」を押してください。`;
-}
-
-function wireDmDetect(card, site, root, status) {
-  const detectStatus = root.querySelector('.dm-detect-status');
-
-  root.querySelector('[data-action="dm-detect"]').addEventListener('click', async () => {
-    detectStatus.textContent = 'さがしています…';
-    const found = await window.sixview.dmDetect(site.id);
-
-    if (!found || !found.ok) {
-      detectStatus.textContent = DETECT_PROBLEMS[found && found.reason] || '見つかりませんでした。';
-      return;
-    }
-
-    const filled = [
-      ['dm.rowSelector', found.rowSelector],
-      ['dm.nameSelector', found.nameSelector],
-      ['dm.previewSelector', found.previewSelector],
-      ['dm.unreadSelector', found.unreadSelector],
-      ['dm.openSelector', found.openSelector],
-      ['dm.inputSelector', found.inputSelector],
-      ['dm.sendSelector', found.sendSelector],
-      ['dm.backSelector', found.backSelector],
-    ].filter(([field, value]) => fillSelector(card, site, field, value)).length;
-
-    detectStatus.textContent = describeDmDetection(found, filled);
-    if (filled > 0) status.textContent = '「今すぐ読み取ってみる」で確かめられます。';
-  });
-}
-
-function wireDmPickers(card, site) {
-  const root = card.querySelector('[data-section="dm"]');
-  const status = root.querySelector('.dm-status');
-  wirePickerRows(root, site, status);
-  wireDmDetect(card, site, root, status);
-
-  root.querySelector('[data-action="dm-test"]').addEventListener('click', async () => {
-    status.textContent = '読み取り中…';
-    const result = await window.sixview.dmScan(site.id);
-    if (!result || !result.ok) {
-      status.textContent = SCAN_PROBLEMS[result && result.reason] || '読み取れませんでした。';
-      return;
-    }
-    const rows = result.rows || [];
-    const unread = rows.filter((row) => row.unread).length;
-    const first = rows[0];
-    status.textContent = first
-      ? `${rows.length}件を読み取りました（未読 ${unread}件）。先頭: ${first.name || '名前なし'} / ${first.preview || '本文なし'}`
-      : '行が見つかりませんでした。';
-  });
-}
 
 const BOOST_PROBLEMS = {
   'not-configured': 'ボタンの場所がまだ指定されていません。',
@@ -299,15 +249,15 @@ function wireBoost(card, site) {
       return;
     }
 
-    // Unlike the DM fields this one replaces what is there: there is a single
-    // boost button, so a fresh reading of the live page is the better value.
+    // This replaces what is there: there is a single boost button, so a fresh
+    // reading of the live page is the better value.
     const input = root.querySelector('[data-field="boost.selector"]');
     writeInput(input, found.selector);
     setPath(site, 'boost.selector', found.selector);
 
     const label = found.text ? `「${found.text}」` : 'ボタン';
     detectStatus.textContent = found.pressable
-      ? `${label} を見つけました。「このパネルのブーストを自動で押す」にチェックして保存してください。`
+      ? `${label} を見つけました。「ブーストのボタンを自動で押す」にチェックして保存してください。`
       : `${label} を見つけました（今は押せない状態です）。チェックして保存すれば、押せるようになったときに押します。`;
   });
 
@@ -378,16 +328,16 @@ function parseHandles(text) {
   return handles;
 }
 
-/** Fill the last X group up to ten, then open the next one. */
+/** Fill the last X group up to ten, then open the next one: X, X②, X③… */
 function nextBulkGroup() {
+  const names = ['X', ...Array.from(CIRCLED, (mark) => `X${mark}`)];
   const counts = new Map();
   for (const site of currentConfig.sites) {
-    if (site.group && site.group.startsWith('X') && CIRCLED.includes(site.group.slice(1))) {
-      counts.set(site.group, (counts.get(site.group) || 0) + 1);
-    }
+    if (names.includes(site.group)) counts.set(site.group, (counts.get(site.group) || 0) + 1);
   }
-  for (const mark of CIRCLED) {
-    const name = `X${mark}`;
+  // Groups made by an older version started at X②; keep filling those first.
+  const started = names.filter((name) => counts.has(name));
+  for (const name of started.length > 0 ? names.slice(names.indexOf(started[0])) : names) {
     if ((counts.get(name) || 0) < BULK_GROUP_SIZE) return name;
   }
   return 'X';
@@ -416,12 +366,12 @@ document.getElementById('bulk-x-add').addEventListener('click', async () => {
       enabled: true,
       incognito: false,
       keepPage: false,
+      onlyTab: xTabId(),
       group: nextBulkGroup(),
       memo: '',
       zoomFactor: 0,
       userAgent: '',
       autofill: { enabled: true, urlPattern: '', usernameSelector: '', passwordSelector: '', submitSelector: '', autoSubmit: false, advanceWithoutPassword: true, delayMs: 800 },
-      dm: { enabled: false },
       boost: { enabled: false },
     });
   }
@@ -440,7 +390,7 @@ document.getElementById('bulk-x-add').addEventListener('click', async () => {
   box.value = '';
   renderSites();
   const skipped = handles.length - fresh.length;
-  status.textContent = `${fresh.length} 個のパネルを追加しました（ID の保存 ${stored} 件${skipped ? `、すでにあった ${skipped} 件は飛ばしました` : ''}）。上のグループのボタンで切り替えて、パスワードを入れてください。`;
+  status.textContent = `${fresh.length} 個のパネルを追加しました（ID の保存 ${stored} 件${skipped ? `、すでにあった ${skipped} 件は飛ばしました` : ''}）。メイン画面の「X」タブで、パスワードを入れてください。`;
 });
 
 /** Hook one ID / password row up to one vault slot. */
@@ -465,7 +415,8 @@ function wireCreds(creds, slotId, label, hasCredential) {
       return;
     }
     const ok = await saveCredRow(creds);
-    flash(ok ? `${label} の認証情報を保存しました。` : '認証情報を保存できませんでした。', !ok);
+    flash(ok ? `${label} のログイン情報を保存しました。` : 'ログイン情報を保存できませんでした。', !ok);
+    if (ok) refreshLoginTag(creds);
   });
 
   creds.querySelector('[data-cred-action="clear"]').addEventListener('click', async () => {
@@ -474,7 +425,8 @@ function wireCreds(creds, slotId, label, hasCredential) {
     passwordInput.value = '';
     credentialStatus[slotId] = false;
     renderCredStatus(creds, false);
-    flash(`${label} の認証情報を削除しました。`);
+    refreshLoginTag(creds);
+    flash(`${label} のログイン情報を消しました。`);
   });
 
   renderCredStatus(creds, hasCredential);
@@ -506,18 +458,68 @@ function pendingCredRows() {
   });
 }
 
+/** The name of the tab a pane is tied to, as the summary line says it. */
+function tabTagText(site) {
+  if (site.keepPage) return 'どのタブでも同じページ';
+  if (!site.onlyTab) return 'すべてのタブ';
+  const tab = (currentConfig.pageSets || []).find((set) => set.id === site.onlyTab);
+  return tab ? `「${tab.name || tab.url}」タブ` : 'すべてのタブ';
+}
+
+/** Keep the folded line of a card in step with what is inside it. */
+function refreshSummary(card, site) {
+  card.querySelector('.site-title').textContent = site.name;
+  card.querySelector('.site-tag-tab').textContent = tabTagText(site);
+  card.querySelector('.site-tag-closed').hidden = site.enabled !== false;
+  const login = card.querySelector('.site-tag-login');
+  const saved = Boolean(credentialStatus[site.id]);
+  login.textContent = saved ? 'ログイン保存済み' : 'ログイン未登録';
+  login.classList.toggle('is-ok', saved);
+  login.classList.toggle('is-none', !saved);
+}
+
+/** After a login row was saved or cleared, redo its card's summary line. */
+function refreshLoginTag(creds) {
+  const card = creds.closest('.site');
+  const site = card && currentConfig.sites.find((entry) => entry.id === card.dataset.siteId);
+  if (site) refreshSummary(card, site);
+}
+
 function buildSiteCard(site, index, hasCredential) {
   const fragment = siteTemplate.content.cloneNode(true);
   const card = fragment.querySelector('.site');
+  card.dataset.siteId = site.id;
+  card.open = openSiteIds.has(site.id);
+  card.addEventListener('toggle', () => {
+    if (card.open) openSiteIds.add(site.id);
+    else openSiteIds.delete(site.id);
+  });
 
   card.querySelector('.site-index').textContent = String(index + 1);
+
+  // Which tab the pane appears on. A tab that was only just typed in has no
+  // page yet and is offered once it does.
+  const tabSelect = card.querySelector('[data-field="onlyTab"]');
+  const everyTab = document.createElement('option');
+  everyTab.value = '';
+  everyTab.textContent = 'すべてのタブ';
+  tabSelect.appendChild(everyTab);
+  for (const tab of usableTabs()) {
+    const option = document.createElement('option');
+    option.value = tab.id;
+    option.textContent = `「${tab.name || tab.url}」タブだけ`;
+    tabSelect.appendChild(option);
+  }
+  fillZoomSelect(card.querySelector('[data-field="zoomFactor"]'), site.zoomFactor, '全体と同じ');
 
   card.querySelector('[data-action="duplicate"]').addEventListener('click', () => {
     if (currentConfig.sites.length >= MAX_PANES) {
       flash(`パネルは最大 ${MAX_PANES} 個までです。`, true);
       return;
     }
-    currentConfig.sites.splice(index + 1, 0, duplicateSite(site, currentConfig.sites.map((s) => s.id)));
+    const copy = duplicateSite(site, currentConfig.sites.map((s) => s.id));
+    currentConfig.sites.splice(index + 1, 0, copy);
+    openSiteIds.add(copy.id);
     renderSites();
     flash('複製しました。表示名を変えて、別アカウントの ID とパスワードを保存してください。');
   });
@@ -529,16 +531,15 @@ function buildSiteCard(site, index, hasCredential) {
     }
     currentConfig.sites.splice(index, 1);
     renderSites();
-    flash(`${site.name} を削除しました。「保存して反映」で確定します（保存済みの認証情報も消えます）。`);
+    flash(`${site.name} を削除しました。「保存して反映」で確定します（保存済みのログイン情報も消えます）。`);
   });
-  const title = card.querySelector('.site-title');
-  title.textContent = site.name;
+  refreshSummary(card, site);
 
   card.querySelectorAll('[data-field]').forEach((input) => {
     writeInput(input, getPath(site, input.dataset.field));
     input.addEventListener('input', () => {
       setPath(site, input.dataset.field, readInput(input));
-      if (input.dataset.field === 'name') title.textContent = site.name;
+      refreshSummary(card, site);
     });
   });
 
@@ -586,7 +587,6 @@ function buildSiteCard(site, index, hasCredential) {
       : 'パスワード欄だけ検出しました。ID 欄のセレクタは手入力してください。';
   });
 
-  wireDmPickers(card, site);
   wireBoost(card, site);
 
   const ownCreds = card.querySelector('.creds');
@@ -594,7 +594,11 @@ function buildSiteCard(site, index, hasCredential) {
 
   // One more login per extra tab: on the X tab this pane is an X account, and
   // that account's ID is kept apart from the pane's own 02 login.
-  for (const set of site.keepPage ? [] : savedTabs().filter((tab) => !tabIsOwnSite(site, tab))) {
+  // A pane tied to one tab is never shown on the others, so it has no login there.
+  const loginTabs = savedTabs().filter(
+    (tab) => !tabIsOwnSite(site, tab) && (!site.onlyTab || site.onlyTab === tab.id)
+  );
+  for (const set of site.keepPage ? [] : loginTabs) {
     const tabCreds = ownCreds.cloneNode(true);
     const tabName = set.name || set.url;
     tabCreds.classList.add('creds-tab');
@@ -615,7 +619,7 @@ function renderSites() {
   currentConfig.sites.forEach((site, index) => {
     buildSiteCard(site, index, Boolean(credentialStatus[site.id]));
   });
-  document.getElementById('pane-count').textContent = `（${currentConfig.sites.length} 画面）`;
+  document.getElementById('pane-count').textContent = `（${currentConfig.sites.length} 個）`;
 }
 
 const MAX_PAGE_SETS = 8;
@@ -640,14 +644,19 @@ function renderPageSets() {
     const row = document.createElement('div');
     row.className = 'page-set-row';
 
+    const order = document.createElement('span');
+    order.className = 'page-set-order';
+    order.textContent = String(index + 1);
+    row.appendChild(order);
+
     const nameField = document.createElement('label');
     nameField.className = 'field';
     const nameLabel = document.createElement('span');
-    nameLabel.textContent = isHome ? 'タブの名前（戻る用）' : 'タブの名前';
+    nameLabel.textContent = 'タブの名前';
     const name = document.createElement('input');
     name.type = 'text';
     name.value = set.name || '';
-    name.placeholder = '例: X';
+    name.placeholder = '例: Google';
     name.addEventListener('input', () => {
       set.name = name.value;
     });
@@ -656,12 +665,12 @@ function renderPageSets() {
     const urlField = document.createElement('label');
     urlField.className = 'field grow';
     const urlLabel = document.createElement('span');
-    urlLabel.textContent = isHome ? 'ページ（各パネルの最初のページ）' : '全パネルで開くページ';
+    urlLabel.textContent = isHome ? 'このタブで開くページ' : 'このタブで開くページ（URL）';
     const url = document.createElement('input');
     url.type = 'text';
-    url.placeholder = 'https://x.com/login';
+    url.placeholder = 'https://www.google.com/';
     if (isHome) {
-      url.value = 'それぞれのパネルの最初のページ';
+      url.value = 'それぞれのパネルの「最初に開くページ」（変えられません）';
       url.disabled = true;
     } else {
       url.value = set.url || '';
@@ -676,8 +685,8 @@ function renderPageSets() {
     if (!isHome) {
       const remove = document.createElement('button');
       remove.type = 'button';
-      remove.className = 'btn';
-      remove.textContent = '削除';
+      remove.className = 'btn btn-danger';
+      remove.textContent = 'このタブを削除';
       remove.addEventListener('click', () => {
         currentConfig.pageSets.splice(index, 1);
         if (currentConfig.activePageSet === set.id) {
@@ -738,7 +747,7 @@ function render(bootstrap) {
 
   const defaultZoom = document.getElementById('default-zoom');
   const defaultUa = document.getElementById('default-ua');
-  writeInput(defaultZoom, currentConfig.defaults.zoomFactor);
+  fillZoomSelect(defaultZoom, currentConfig.defaults.zoomFactor, '');
   writeInput(defaultUa, currentConfig.defaults.userAgent);
   defaultZoom.addEventListener('input', () => {
     currentConfig.defaults.zoomFactor = readInput(defaultZoom);
@@ -749,109 +758,52 @@ function render(bootstrap) {
 
   renderPageSets();
   renderXWatch();
-  renderTelegram(bootstrap);
   renderSites();
+  wireSideNav();
 }
 
 /** The X account check card. Plain config, saved with "保存して反映". */
 function renderXWatch() {
-  if (!currentConfig.xWatch) currentConfig.xWatch = { enabled: true, intervalMinutes: 60, notify: true };
+  if (!currentConfig.xWatch) currentConfig.xWatch = { enabled: true, intervalMinutes: 60 };
   const watch = currentConfig.xWatch;
   const enabled = document.getElementById('xw-enabled');
   const interval = document.getElementById('xw-interval');
-  const notify = document.getElementById('xw-notify');
   enabled.checked = Boolean(watch.enabled);
   interval.value = String(watch.intervalMinutes || 60);
-  notify.checked = Boolean(watch.notify);
   enabled.onchange = () => {
     watch.enabled = enabled.checked;
   };
   interval.onchange = () => {
     watch.intervalMinutes = Number(interval.value);
   };
-  notify.onchange = () => {
-    watch.notify = notify.checked;
-  };
 }
 
-/** The Telegram card: token in the vault, the rest in the config. */
-function renderTelegram(bootstrap) {
-  if (!currentConfig.telegram) currentConfig.telegram = { enabled: false, chatId: '', pollSeconds: 30, confirmBeforeSend: true };
-  const telegram = currentConfig.telegram;
+/**
+ * The list on the left: a click scrolls to the section, and the section in
+ * view is the one marked.
+ */
+function wireSideNav() {
+  const scroller = document.querySelector('.scroll');
+  const links = Array.from(document.querySelectorAll('.side-link'));
+  const sections = links.map((link) => document.querySelector(link.getAttribute('href')));
 
-  const enabled = document.getElementById('tg-enabled');
-  const confirm = document.getElementById('tg-confirm');
-  const chat = document.getElementById('tg-chat');
-  const token = document.getElementById('tg-token');
-  const tokenStatus = document.getElementById('tg-token-status');
-  const status = document.getElementById('tg-status');
+  const mark = () => {
+    const top = scroller.getBoundingClientRect().top + 80;
+    let current = 0;
+    sections.forEach((section, index) => {
+      if (section.getBoundingClientRect().top <= top) current = index;
+    });
+    links.forEach((link, index) => link.classList.toggle('is-active', index === current));
+  };
 
-  enabled.checked = Boolean(telegram.enabled);
-  confirm.checked = telegram.confirmBeforeSend !== false;
-  chat.value = telegram.chatId || '';
-  tokenStatus.textContent = bootstrap.telegramTokenStored ? '保存済み' : '未登録';
-
-  enabled.addEventListener('change', () => {
-    telegram.enabled = enabled.checked;
+  links.forEach((link, index) => {
+    link.addEventListener('click', (event) => {
+      event.preventDefault();
+      sections[index].scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
   });
-  confirm.addEventListener('change', () => {
-    telegram.confirmBeforeSend = confirm.checked;
-  });
-  chat.addEventListener('input', () => {
-    telegram.chatId = chat.value.trim();
-  });
-
-  if (!encryptionAvailable) token.disabled = true;
-
-  document.getElementById('tg-save').addEventListener('click', async () => {
-    const value = token.value.trim();
-    const result = await window.sixview.setTelegramToken(value);
-    if (result && result.ok) {
-      token.value = '';
-      tokenStatus.textContent = value ? '保存済み' : '未登録';
-      status.textContent = value ? 'トークンを保存しました。' : 'トークンを削除しました。';
-    } else {
-      status.textContent = 'トークンを保存できませんでした。';
-    }
-  });
-
-  document.getElementById('tg-find-chat').addEventListener('click', async () => {
-    status.textContent = '取得中…';
-    const found = await window.sixview.discoverChatId(token.value.trim());
-
-    if (found && found.ok) {
-      chat.value = found.chatId;
-      telegram.chatId = found.chatId;
-      status.textContent = found.from
-        ? `チャット ID を取得しました（${found.from}）。「接続テスト」で確認してください。`
-        : 'チャット ID を取得しました。「接続テスト」で確認してください。';
-      return;
-    }
-
-    const problems = {
-      'no-messages': 'まだボットにメッセージが届いていません。Telegram でそのボットを開いて何か一言送ってから、もう一度押してください。',
-      'bad-token': '先にトークンを入れて「トークンを保存」を押してください。',
-      network: 'インターネットに出られませんでした。',
-      timeout: '応答がありませんでした。もう一度押してください。',
-    };
-    status.textContent =
-      problems[found && found.reason] || `取得できませんでした（${(found && found.reason) || 'unknown'}）。`;
-  });
-
-  document.getElementById('tg-test').addEventListener('click', async () => {
-    status.textContent = '接続中…';
-    const result = await window.sixview.testTelegram(token.value.trim(), chat.value.trim());
-    if (!result || !result.ok) {
-      status.textContent =
-        result && result.reason === 'bad-token'
-          ? 'トークンの形式が違います。@BotFather が出した文字列をそのまま貼ってください。'
-          : `接続できませんでした（${(result && result.reason) || 'unknown'}）。`;
-      return;
-    }
-    status.textContent = result.sent
-      ? `つながりました（@${result.username}）。Telegram にテストメッセージを送りました。`
-      : `トークンは有効です（@${result.username}）。チャット ID を入れてもう一度テストしてください。`;
-  });
+  scroller.addEventListener('scroll', mark, { passive: true });
+  mark();
 }
 
 document.getElementById('add-page-set').addEventListener('click', () => {
@@ -872,20 +824,11 @@ document.getElementById('add-pane').addEventListener('click', () => {
     return;
   }
   const chosen = presets.find((preset) => preset.key === document.getElementById('preset').value) || {};
-  currentConfig.sites.push(blankSite(currentConfig.sites.map((site) => site.id), chosen));
+  const added = blankSite(currentConfig.sites.map((site) => site.id), chosen);
+  currentConfig.sites.push(added);
+  openSiteIds.add(added.id);
   renderSites();
   document.getElementById('sites').lastElementChild.scrollIntoView({ behavior: 'smooth', block: 'center' });
-});
-
-document.getElementById('enable-all-autofill').addEventListener('click', () => {
-  // For configs made before auto-login defaulted to on: flip every pane at once
-  // rather than opening eight cards to tick the same box.
-  for (const site of currentConfig.sites) {
-    if (!site.autofill) site.autofill = {};
-    site.autofill.enabled = true;
-  }
-  renderSites();
-  flash('すべてのパネルで自動ログインをオンにしました。「保存して反映」を押してください。');
 });
 
 document.getElementById('save').addEventListener('click', async () => {

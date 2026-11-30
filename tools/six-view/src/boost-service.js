@@ -41,7 +41,6 @@ class BoostService {
    *   getConfig: () => object,
    *   getSite: (siteId: string) => object|null,
    *   getContents: (siteId: string) => object|null,
-   *   announce?: (text: string) => Promise<object>,
    *   now?: () => number,
    *   log?: (...args: unknown[]) => void,
    *   onStatus?: (status: object) => void,
@@ -188,13 +187,6 @@ class BoostService {
       this.lastError = '';
       this.log(`pressed ${siteId}${confirmed ? '' : ' (unconfirmed)'}`);
       this.emitStatus();
-
-      if (boost.notify && this.deps.announce) {
-        const note = confirmed
-          ? `[${site.name}] ブーストを押しました。`
-          : `[${site.name}] ブーストを押しましたが、反映されたか確認できませんでした。`;
-        await this.deps.announce(note);
-      }
 
       return { ok: true, pressed: true, confirmed, state: after };
     } catch (err) {

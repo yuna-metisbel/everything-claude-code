@@ -14,12 +14,8 @@ const schema = require(path.join(toolRoot, 'src/lib/config-schema'));
 const autofill = require(path.join(toolRoot, 'src/lib/autofill'));
 const configStore = require(path.join(toolRoot, 'src/lib/config-store'));
 const { SecretStore } = require(path.join(toolRoot, 'src/lib/secret-store'));
-const dmScript = require(path.join(toolRoot, 'src/lib/dm-script'));
+const pickerScript = require(path.join(toolRoot, 'src/lib/picker-script'));
 const boostScript = require(path.join(toolRoot, 'src/lib/boost-script'));
-const dmDetectScript = require(path.join(toolRoot, 'src/lib/dm-detect-script'));
-const { DmBridge } = require(path.join(toolRoot, 'src/lib/dm-bridge'));
-const telegramLib = require(path.join(toolRoot, 'src/lib/telegram'));
-const { DmService } = require(path.join(toolRoot, 'src/dm-service'));
 const { BoostService } = require(path.join(toolRoot, 'src/boost-service'));
 const xScripts = require(path.join(toolRoot, 'src/lib/x-scripts'));
 const { XService } = require(path.join(toolRoot, 'src/x-service'));
@@ -47,72 +43,6 @@ async function testAsync(name, fn) {
     console.log(`    Error: ${err.message}`);
     return false;
   }
-}
-
-/**
- * A guest page stand-in.
- *
- * Answers each generated script the way a real page would, and records what was
- * asked of it. `rows` is a function so a test can change the list between
- * scans, the way the site does after a reply is posted.
- */
-function fakeContents(options = {}) {
-  const rowsFor = typeof options.rows === 'function' ? options.rows : () => options.rows || [];
-  return {
-    ran: [],
-    opened: [],
-    typed: [],
-    isDestroyed: () => false,
-    focus() {},
-    // settle() listens for this; answer at once so tests do not wait 2s.
-    once(event, callback) {
-      if (event === 'did-stop-loading') setImmediate(callback);
-    },
-    removeListener() {},
-    executeJavaScript(source) {
-      this.ran.push(source);
-
-      if (source.includes('alreadyThere')) return Promise.resolve({ ok: true, alreadyThere: true });
-
-      if (source.includes('maxRows')) {
-        const rows = rowsFor();
-        return Promise.resolve(
-          rows.length ? { ok: true, rows, path: '/dm' } : { ok: false, reason: 'no-rows', rows: [] }
-        );
-      }
-
-      if (source.includes('thread-not-found')) {
-        const key = (/"key":"([^"]*)"|WANTED = "([^"]*)"/.exec(source) || [])
-          .slice(1)
-          .find(Boolean);
-        this.opened.push(key || '');
-        if (options.openFails) return Promise.resolve({ ok: false, reason: 'thread-not-found' });
-        return Promise.resolve({ ok: true, opened: true });
-      }
-
-      if (source.includes('empty-text')) {
-        const text = (/const TEXT = "((?:[^"\\]|\\.)*)"/.exec(source) || [])[1] || '';
-        this.typed.push(JSON.parse(`"${text}"`));
-        if (options.onType) options.onType(JSON.parse(`"${text}"`));
-        return Promise.resolve({ ok: true, submitted: true });
-      }
-
-      return Promise.resolve({ ok: false, reason: 'unknown-script' });
-    },
-  };
-}
-
-/** A fetch stand-in that answers the Telegram API from a table. */
-function fakeFetch(handler) {
-  const calls = [];
-  const impl = async (url, options) => {
-    const body = JSON.parse(options.body);
-    calls.push({ url, body });
-    const result = handler(url, body);
-    return { status: 200, json: async () => result };
-  };
-  impl.calls = calls;
-  return impl;
 }
 
 /** Reversible stand-in for Electron's safeStorage (OS keychain). */
@@ -632,389 +562,15 @@ async function runTests() {
   })) passed++; else failed++;
 
 
-  // --- DM bridge: config ---
-
-  if (test('normalizeDm keeps the polling interval civil', () => {
-    assert.strictEqual(schema.normalizeDm({ intervalSeconds: 1 }).intervalSeconds, 20);
-    assert.strictEqual(schema.normalizeDm({ intervalSeconds: 999999 }).intervalSeconds, 3600);
-    assert.strictEqual(schema.normalizeDm({}).intervalSeconds, 90);
-  })) passed++; else failed++;
-
-  if (test('a pane is only watched once the row selector is picked', () => {
-    assert.strictEqual(schema.dmIsUsable({ dm: { enabled: true, rowSelector: '' } }), false);
-    assert.strictEqual(schema.dmIsUsable({ dm: { enabled: false, rowSelector: '.row' } }), false);
-    assert.strictEqual(schema.dmIsUsable({ dm: { enabled: true, rowSelector: '.row' } }), true);
-    // Replying additionally needs somewhere to type.
-    assert.strictEqual(schema.dmCanSend({ dm: { enabled: true, rowSelector: '.row' } }), false);
-    assert.strictEqual(
-      schema.dmCanSend({ dm: { enabled: true, rowSelector: '.row', inputSelector: '#t' } }),
-      true
-    );
-  })) passed++; else failed++;
-
-  if (test('the telegram block survives a config round trip', () => {
-    const config = schema.createDefaultConfig('msns');
-    config.telegram.enabled = true;
-    config.telegram.chatId = '12345';
-    config.telegram.pollSeconds = 999;
-    const back = schema.normalizeConfig(config, 'msns');
-    assert.strictEqual(back.telegram.enabled, true);
-    assert.strictEqual(back.telegram.chatId, '12345');
-    assert.strictEqual(back.telegram.pollSeconds, 120, 'long polls are capped');
-    assert.strictEqual(back.telegram.confirmBeforeSend, true, 'confirmation defaults to on');
-  })) passed++; else failed++;
-
-  if (test('every pane gets a dm block, and the token is not one of them', () => {
-    const config = schema.createDefaultConfig('msns');
-    assert.ok(config.sites.every((site) => site.dm && site.dm.enabled === false));
-    assert.ok(!JSON.stringify(config).includes(schema.TELEGRAM_SECRET_ID));
-  })) passed++; else failed++;
-
-  // --- DM bridge: what counts as news ---
-
-  if (test('the first scan of a pane primes silently', () => {
-    const bridge = new DmBridge();
-    const rows = [
-      { key: 'href:/dm/1', name: 'A', preview: 'hello', unread: true },
-      { key: 'href:/dm/2', name: 'B', preview: 'hi', unread: true },
-    ];
-    const first = bridge.diff('cast1', rows);
-    assert.strictEqual(first.primed, true);
-    assert.strictEqual(first.notify.length, 0, 'history must not arrive as notifications');
-    assert.strictEqual(bridge.diff('cast1', rows).notify.length, 0, 'nothing changed');
-  })) passed++; else failed++;
-
-  if (test('a changed preview is reported, an unchanged row is not', () => {
-    const bridge = new DmBridge();
-    bridge.diff('cast1', [{ key: 'k1', name: 'A', preview: 'one', unread: false }]);
-    const changed = bridge.diff('cast1', [{ key: 'k1', name: 'A', preview: 'two', unread: false }]);
-    assert.strictEqual(changed.notify.length, 1);
-    assert.strictEqual(changed.notify[0].preview, 'two');
-  })) passed++; else failed++;
-
-  if (test('our own reply does not bounce back out as a notification', () => {
-    const bridge = new DmBridge();
-    bridge.diff('cast1', [{ key: 'k1', name: 'A', preview: 'question', unread: true }]);
-    bridge.suppressNext('cast1', 'k1');
-    const echo = bridge.diff('cast1', [{ key: 'k1', name: 'A', preview: 'my answer', unread: false }]);
-    assert.strictEqual(echo.notify.length, 0, 'the echo of our own send is swallowed');
-    const next = bridge.diff('cast1', [{ key: 'k1', name: 'A', preview: 'thanks!', unread: true }]);
-    assert.strictEqual(next.notify.length, 1, 'only once - the next real message still reports');
-  })) passed++; else failed++;
-
-  if (test('a pane switched off forgets its baseline', () => {
-    const bridge = new DmBridge();
-    bridge.diff('cast1', [{ key: 'k1', name: 'A', preview: 'x', unread: false }]);
-    assert.strictEqual(bridge.hasBaseline('cast1'), true);
-    bridge.forget('cast1');
-    assert.strictEqual(bridge.hasBaseline('cast1'), false);
-  })) passed++; else failed++;
-
-  // --- DM bridge: routing replies ---
-
-  if (test('only a reply to one of our notifications is ever sent on', () => {
-    const bridge = new DmBridge();
-    bridge.rememberRoute(500, 'cast3', { key: 'href:/dm/9', name: 'tanaka' });
-
-    const routed = bridge.resolveReply({
-      message: { text: '19時から空いてます', message_id: 501, chat: { id: 77 }, reply_to_message: { message_id: 500 } },
-    });
-    assert.strictEqual(routed.siteId, 'cast3');
-    assert.strictEqual(routed.key, 'href:/dm/9');
-    assert.strictEqual(routed.text, '19時から空いてます');
-
-    // A bare message, a reply to something unknown, and an empty reply are all
-    // refused: guessing the recipient would mean messaging the wrong customer.
-    assert.strictEqual(bridge.resolveReply({ message: { text: 'hi', chat: { id: 77 } } }), null);
-    assert.strictEqual(
-      bridge.resolveReply({ message: { text: 'hi', reply_to_message: { message_id: 999 } } }),
-      null
-    );
-    assert.strictEqual(
-      bridge.resolveReply({ message: { text: '   ', reply_to_message: { message_id: 500 } } }),
-      null
-    );
-  })) passed++; else failed++;
-
-  if (test('the route table is bounded, dropping the oldest first', () => {
-    const bridge = new DmBridge({ maxRoutes: 2 });
-    bridge.rememberRoute(1, 's', { key: 'a' });
-    bridge.rememberRoute(2, 's', { key: 'b' });
-    bridge.rememberRoute(3, 's', { key: 'c' });
-    assert.strictEqual(bridge.routes.size, 2);
-    assert.ok(!bridge.routes.has(1), 'the oldest route is evicted');
-    assert.ok(bridge.routes.has(3));
-  })) passed++; else failed++;
-
-  if (test('a notification names the account and the sender', () => {
-    const bridge = new DmBridge();
-    const text = bridge.formatNotification('02 キャスト1', { name: 'たなか', preview: '明日は？' });
-    assert.ok(text.includes('02 キャスト1'), 'which account');
-    assert.ok(text.includes('たなか'), 'which customer');
-    assert.ok(text.includes('明日は？'), 'what they said');
-    assert.ok(bridge.formatNotification('x', { name: '', preview: '' }).includes('(名前なし)'));
-  })) passed++; else failed++;
-
   // --- generated page scripts ---
 
   if (test('the picker script parses and can always be escaped out of', () => {
-    const script = dmScript.buildPickerScript({ label: 'click the row', relativeTo: '.row' });
+    const script = pickerScript.buildPickerScript({ label: 'click the row', relativeTo: '.row' });
     assert.doesNotThrow(() => new Function(`return ${script}`), 'picker script must parse');
     assert.ok(script.includes('Escape'), 'Esc must cancel');
     assert.ok(script.includes('"click the row"'));
     assert.ok(!script.includes('require('), 'must not depend on anything in the page');
   })) passed++; else failed++;
-
-  if (test('the scan script only reads - it can never be cut short by a click', () => {
-    const script = dmScript.buildDmScanScript({
-      rowSelector: '.dm-row',
-      nameSelector: '.name',
-      previewSelector: '.msg',
-      unreadSelector: '.badge',
-    });
-    assert.doesNotThrow(() => new Function(`return ${script}`), 'scan script must parse');
-    assert.ok(script.includes('"rowSelector":".dm-row"'));
-    assert.ok(!script.includes('.click()'), 'reading must not navigate');
-    assert.ok(!script.includes('require('));
-  })) passed++; else failed++;
-
-  if (test('scripts that click end on the click, because it navigates away', () => {
-    const ensure = dmScript.buildDmEnsureListScript({ rowSelector: '.r', openSelector: '#dm-tab' });
-    const open = dmScript.buildDmOpenThreadScript({ rowSelector: '.r' }, 'href:/dm/9');
-    [ensure, open].forEach((script) => {
-      assert.doesNotThrow(() => new Function(`return ${script}`));
-      const afterClick = script.slice(script.lastIndexOf('.click()'));
-      assert.ok(!afterClick.includes('await'), 'nothing may be awaited after the click');
-    });
-    assert.ok(ensure.includes('"openSelector":"#dm-tab"'));
-    assert.ok(open.includes('thread-not-found'), 'a vanished thread is reported, not guessed at');
-    assert.ok(open.includes('href:/dm/9'));
-  })) passed++; else failed++;
-
-  if (test('the reply text cannot break out of the script it travels in', () => {
-    const script = dmScript.buildDmTypeScript(
-      { inputSelector: '#reply', sendSelector: '#send' },
-      '</script><script>alert(1)</script>'
-    );
-    assert.doesNotThrow(() => new Function(`return ${script}`), 'type script must parse');
-    assert.ok(!script.includes('</script>'), 'the reply text is escaped');
-    assert.ok(script.includes('"inputSelector":"#reply"'));
-  })) passed++; else failed++;
-
-  // --- telegram client ---
-
-  if (test('a bot token is recognised, and never printed in full', () => {
-    const token = `123456789:${'A'.repeat(35)}`;
-    assert.strictEqual(telegramLib.looksLikeToken(token), true);
-    assert.strictEqual(telegramLib.looksLikeToken('not-a-token'), false);
-    assert.strictEqual(telegramLib.looksLikeToken(''), false);
-    const masked = telegramLib.maskToken(token);
-    assert.ok(!masked.includes('A'.repeat(10)), 'the secret half must not survive masking');
-    assert.ok(masked.length < token.length);
-  })) passed++; else failed++;
-
-  if (await testAsync('an unconfigured client refuses to call out', async () => {
-    const client = new telegramLib.TelegramClient({ token: 'nope', fetchImpl: fakeFetch(() => ({ ok: true })) });
-    const res = await client.sendMessage('1', 'hi');
-    assert.strictEqual(res.ok, false);
-    assert.strictEqual(res.error, 'not-configured');
-  })) passed++; else failed++;
-
-  if (await testAsync('sendMessage posts to the bot endpoint and returns the message id', async () => {
-    const token = `123456789:${'A'.repeat(35)}`;
-    const impl = fakeFetch(() => ({ ok: true, result: { message_id: 42, chat: { id: 7 } } }));
-    const client = new telegramLib.TelegramClient({ token, fetchImpl: impl });
-    const res = await client.sendMessage(7, 'hello', { replyToMessageId: 41 });
-    assert.strictEqual(res.ok, true);
-    assert.strictEqual(res.messageId, 42);
-    assert.ok(impl.calls[0].url.endsWith('/sendMessage'));
-    assert.ok(impl.calls[0].url.includes(token), 'the token authenticates the call');
-    assert.strictEqual(impl.calls[0].body.reply_to_message_id, 41);
-  })) passed++; else failed++;
-
-  if (await testAsync('getUpdates advances the offset so nothing is handled twice', async () => {
-    const token = `123456789:${'A'.repeat(35)}`;
-    const impl = fakeFetch((_url, body) =>
-      body.offset === undefined
-        ? { ok: true, result: [{ update_id: 10 }, { update_id: 11 }] }
-        : { ok: true, result: [] }
-    );
-    const client = new telegramLib.TelegramClient({ token, fetchImpl: impl });
-    const first = await client.getUpdates({ timeoutSeconds: 0 });
-    assert.strictEqual(first.updates.length, 2);
-    assert.strictEqual(client.offset, 12);
-    await client.getUpdates({ timeoutSeconds: 0 });
-    assert.strictEqual(impl.calls[1].body.offset, 12, 'the next poll asks for what comes after');
-  })) passed++; else failed++;
-
-  // --- the service end to end (with fake page + fake Telegram) ---
-
-  if (await testAsync('a new message reaches Telegram and its reply reaches the right pane', async () => {
-    const token = `123456789:${'A'.repeat(35)}`;
-    const site = {
-      id: 'cast1',
-      name: '02 キャスト1',
-      dm: {
-        enabled: true,
-        rowSelector: '.dm-row',
-        nameSelector: '.name',
-        previewSelector: '.msg',
-        openSelector: '#dm-tab',
-        inputSelector: '#reply',
-        sendSelector: '#send',
-        intervalSeconds: 90,
-      },
-    };
-    const config = { telegram: { enabled: true, chatId: '77', pollSeconds: 5, confirmBeforeSend: false }, sites: [site] };
-
-    // The list the fake page shows; the reply rewrites it, as the real one does.
-    let rows = [
-      { key: 'href:/dm/9', name: 'たなか', preview: '明日は？', unread: true },
-      { key: 'href:/dm/12', name: '海斗', preview: 'こんばんは', unread: false },
-    ];
-    const contents = fakeContents({
-      rows: () => rows,
-      onType: (text) => {
-        rows = rows.map((row) => (row.key === 'href:/dm/9' ? { ...row, preview: text, unread: false } : row));
-      },
-    });
-
-    let nextMessageId = 100;
-    const impl = fakeFetch((url) =>
-      url.endsWith('/sendMessage')
-        ? { ok: true, result: { message_id: (nextMessageId += 1), chat: { id: 77 } } }
-        : { ok: true, result: [] }
-    );
-
-    const service = new DmService({
-      getConfig: () => config,
-      getSite: (id) => (id === site.id ? site : null),
-      getContents: () => contents,
-      getToken: () => token,
-    });
-    service.client.fetchImpl = impl;
-    service.client.token = token;
-
-    // First scan is the baseline; the second one is real news.
-    const primed = await service.scan('cast1');
-    assert.strictEqual(primed.primed, true);
-    assert.strictEqual(impl.calls.length, 0, 'priming must not notify');
-
-    rows = rows.map((row) => (row.key === 'href:/dm/9' ? { ...row, preview: '90いくら？' } : row));
-    const news = await service.scan('cast1');
-    assert.strictEqual(news.notified, 1, 'only the changed conversation is reported');
-    assert.strictEqual(impl.calls.length, 1);
-    assert.ok(impl.calls[0].body.text.includes('02 キャスト1'));
-    assert.ok(impl.calls[0].body.text.includes('90いくら？'));
-
-    // Replying to that notification must land in this pane, on this thread.
-    const instruction = service.bridge.resolveReply({
-      message: {
-        text: '19時から空いてます',
-        message_id: 900,
-        chat: { id: 77 },
-        reply_to_message: { message_id: 101 },
-      },
-    });
-    assert.ok(instruction, 'the notification must be repliable');
-    assert.strictEqual(instruction.siteId, 'cast1');
-
-    await service.deliver(instruction);
-    assert.deepStrictEqual(contents.opened, ['href:/dm/9'], 'the thread it came from was opened');
-    assert.deepStrictEqual(contents.typed, ['19時から空いてます'], 'the reply text was typed once');
-    assert.strictEqual(service.deliveredCount, 1);
-
-    const ack = impl.calls[impl.calls.length - 1];
-    assert.ok(ack.body.text.includes('送信しました'), 'the user is told it went through');
-    assert.ok(!ack.body.text.includes('確認は取れませんでした'), 'and that it was confirmed on the page');
-    assert.strictEqual(ack.body.reply_to_message_id, 900);
-
-    // The reply must not come straight back as a new message.
-    const after = await service.scan('cast1');
-    assert.strictEqual(after.notified, 0, 'our own message is not reported as news');
-
-    service.stop();
-  })) passed++; else failed++;
-
-  if (await testAsync('a conversation that has left the list is refused, not guessed at', async () => {
-    const token = `123456789:${'A'.repeat(35)}`;
-    const site = {
-      id: 'cast1',
-      name: '02 キャスト1',
-      dm: { enabled: true, rowSelector: '.r', inputSelector: '#t', sendSelector: '#s', intervalSeconds: 90 },
-    };
-    const config = { telegram: { enabled: true, chatId: '77', pollSeconds: 5, confirmBeforeSend: false }, sites: [site] };
-    const contents = fakeContents({
-      rows: () => [{ key: 'href:/dm/1', name: 'A', preview: 'x', unread: false }],
-      openFails: true,
-    });
-    const impl = fakeFetch(() => ({ ok: true, result: { message_id: 1, chat: { id: 77 } } }));
-
-    const service = new DmService({
-      getConfig: () => config,
-      getSite: () => site,
-      getContents: () => contents,
-      getToken: () => token,
-    });
-    service.client.fetchImpl = impl;
-    service.client.token = token;
-
-    await service.deliver({ siteId: 'cast1', key: 'href:/dm/999', name: 'gone', text: 'hi', chatId: 77, messageId: 5 });
-    assert.strictEqual(contents.typed.length, 0, 'nothing was typed into whatever was on screen');
-    assert.strictEqual(service.deliveredCount, 0);
-    assert.ok(impl.calls[0].body.text.includes('その会話が一覧に見つかりません'));
-    service.stop();
-  })) passed++; else failed++;
-
-  if (await testAsync('a pane that cannot send yet says so instead of half-working', async () => {
-    const token = `123456789:${'A'.repeat(35)}`;
-    // Watched, but the reply input was never picked.
-    const site = { id: 'cast2', name: '02 キャスト2', dm: { enabled: true, rowSelector: '.r', intervalSeconds: 90 } };
-    const config = { telegram: { enabled: true, chatId: '77', pollSeconds: 5, confirmBeforeSend: false }, sites: [site] };
-    const impl = fakeFetch(() => ({ ok: true, result: { message_id: 1, chat: { id: 77 } } }));
-
-    const service = new DmService({
-      getConfig: () => config,
-      getSite: () => site,
-      getContents: () => fakeContents({ rows: [] }),
-      getToken: () => token,
-    });
-    service.client.fetchImpl = impl;
-    service.client.token = token;
-
-    await service.deliver({ siteId: 'cast2', key: 'k', name: 'x', text: 'hi', chatId: 77, messageId: 5 });
-    assert.strictEqual(service.deliveredCount, 0);
-    assert.ok(impl.calls[0].body.text.includes('送信できません'));
-    service.stop();
-  })) passed++; else failed++;
-
-  if (await testAsync('the confirmation dialog can veto a send', async () => {
-    const token = `123456789:${'A'.repeat(35)}`;
-    const site = {
-      id: 'cast1',
-      name: '02 キャスト1',
-      dm: { enabled: true, rowSelector: '.r', inputSelector: '#t', intervalSeconds: 90 },
-    };
-    const config = { telegram: { enabled: true, chatId: '77', pollSeconds: 5, confirmBeforeSend: true }, sites: [site] };
-    const impl = fakeFetch(() => ({ ok: true, result: { message_id: 1, chat: { id: 77 } } }));
-    const contents = fakeContents({ rows: [{ key: 'k', name: 'x', preview: 'y', unread: false }] });
-
-    const service = new DmService({
-      getConfig: () => config,
-      getSite: () => site,
-      getContents: () => contents,
-      getToken: () => token,
-      confirmSend: async () => false,
-    });
-    service.client.fetchImpl = impl;
-    service.client.token = token;
-
-    await service.deliver({ siteId: 'cast1', key: 'k', name: 'x', text: 'hi', chatId: 77, messageId: 5 });
-    assert.strictEqual(contents.ran.length, 0, 'nothing was typed into the page');
-    assert.ok(impl.calls[0].body.text.includes('取り消し'));
-    service.stop();
-  })) passed++; else failed++;
-
 
   // --- the boost button ---
 
@@ -1085,43 +641,20 @@ async function runTests() {
 
   if (test('detection only ever reads the page', () => {
     // Auto-detection runs against a live, logged-in account. A stray click in
-    // it would send a message or spend a boost, so the scripts are held to
+    // it would spend a boost, so the scripts are held to
     // reading: no clicking, no submitting, no typing, no navigating.
     const forbidden = ['.click(', '.submit(', 'dispatchEvent', 'location.href =', 'setValue('];
-    for (const [name, script] of [
-      ['DM', dmDetectScript.buildDmDetectScript()],
-      ['boost', boostScript.buildBoostDetectScript()],
-    ]) {
+    for (const [name, script] of [['boost', boostScript.buildBoostDetectScript()]]) {
       // The shared HELPERS block carries typing and clicking for the scripts
       // that do act; what matters here is that detection's own code never
       // reaches for any of it.
-      const body = script.split(dmScript.HELPERS).join('');
+      const body = script.split(pickerScript.HELPERS).join('');
       assert.ok(body.length < script.length, `${name} detection reuses the shared helpers`);
       for (const bad of forbidden) {
         assert.ok(!body.includes(bad), `${name} detection must not use ${bad}`);
       }
       assert.ok(script.startsWith('(() => {'), `${name} detection is a plain expression`);
     }
-  })) passed++; else failed++;
-
-  if (test('DM detection reports every field the settings window fills', () => {
-    const script = dmDetectScript.buildDmDetectScript();
-    for (const field of [
-      'rowSelector',
-      'nameSelector',
-      'previewSelector',
-      'unreadSelector',
-      'openSelector',
-      'inputSelector',
-      'sendSelector',
-      'backSelector',
-    ]) {
-      assert.ok(script.includes(field), `${field} is reported`);
-    }
-    // A guess is only useful if it can be checked, so a sample of what was
-    // read comes back with it.
-    assert.ok(script.includes('sample'));
-    assert.ok(script.includes("'not-found'"));
   })) passed++; else failed++;
 
   if (test('boost detection finds a button by its label and says whether it is offered', () => {
@@ -1217,14 +750,13 @@ async function runTests() {
     service.stop();
   })) passed++; else failed++;
 
-  if (await testAsync('a press that navigates still counts, and is announced once', async () => {
+  if (await testAsync('a press that navigates still counts', async () => {
     const site = schema.normalizeSite(
-      { name: '02 キャスト1', url: 'https://a.jp', boost: { enabled: true, selector: '#boost', notify: true } },
+      { name: '02 キャスト1', url: 'https://a.jp', boost: { enabled: true, selector: '#boost' } },
       0,
       new Set()
     );
 
-    const announced = [];
     let pressedOnPage = false;
     const contents = {
       isDestroyed: () => false,
@@ -1246,17 +778,11 @@ async function runTests() {
       getConfig: () => ({ sites: [site] }),
       getSite: () => site,
       getContents: () => contents,
-      announce: async (text) => {
-        announced.push(text);
-        return { ok: true };
-      },
     });
 
     const result = await service.check(site.id, { force: true });
     assert.strictEqual(result.pressed, true, 'a lost context after the click is a press, not a failure');
     assert.strictEqual(result.confirmed, true, 'the button went grey, which confirms it');
-    assert.strictEqual(announced.length, 1);
-    assert.ok(announced[0].includes('02 キャスト1') && announced[0].includes('ブースト'), announced[0]);
     service.stop();
   })) passed++; else failed++;
 
@@ -1304,7 +830,7 @@ async function runTests() {
         url: 'https://m-sns.net/login',
         enabled: false,
         autofill: { usernameSelector: '#old-user', autoSubmit: true },
-        dm: { enabled: true, rowSelector: '.dm-row', inputSelector: '#reply' },
+        boost: { enabled: true, selector: '#old-boost' },
       },
       0,
       new Set()
@@ -1317,17 +843,16 @@ async function runTests() {
     assert.strictEqual(site.enabled, true, 'the pane comes back to the grid');
 
     // Everything that described the old site is gone: its login boxes are not
-    // where this site's are, and its DM rows are not this site's rows.
+    // where this site's are, and its boost button is not this site's button.
     assert.strictEqual(site.autofill.usernameSelector, '');
     assert.strictEqual(site.autofill.autoSubmit, false);
-    assert.strictEqual(site.dm.enabled, false);
-    assert.strictEqual(site.dm.rowSelector, '');
-    assert.strictEqual(site.dm.inputSelector, '');
+    assert.strictEqual(site.boost.enabled, false);
+    assert.strictEqual(site.boost.selector, '');
   })) passed++; else failed++;
 
   if (test('reopening refuses a bad address, and can keep the settings on request', () => {
     const site = schema.normalizeSite(
-      { name: 'A', url: 'https://a.jp', dm: { enabled: true, rowSelector: '.row' } },
+      { name: 'A', url: 'https://a.jp', boost: { enabled: true, selector: '.boost' } },
       0,
       new Set()
     );
@@ -1340,10 +865,10 @@ async function runTests() {
     const blank = schema.repointSite(site, { url: '   ' });
     assert.strictEqual(blank.reason, 'bad-url');
 
-    // Same site, new address: the DM setup is still the right one.
+    // Same site, new address: the boost setup is still the right one.
     const moved = schema.repointSite(site, { url: 'https://a.jp/new', keep: true });
     assert.strictEqual(moved.ok, true);
-    assert.strictEqual(site.dm.rowSelector, '.row');
+    assert.strictEqual(site.boost.selector, '.boost');
     assert.strictEqual(site.name, 'A', 'no name given, so the name stays');
   })) passed++; else failed++;
 
@@ -1360,12 +885,6 @@ async function runTests() {
     assert.strictEqual(schema.resolveColumns(config), 2);
   })) passed++; else failed++;
 
-  if (test('a closed pane is not watched for DMs', () => {
-    const watched = { enabled: true, dm: { enabled: true, rowSelector: '.row', inputSelector: '#t' } };
-    assert.strictEqual(schema.dmIsUsable(watched), true);
-    assert.strictEqual(schema.dmIsUsable({ ...watched, enabled: false }), false);
-    assert.strictEqual(schema.dmCanSend({ ...watched, enabled: false }), false);
-  })) passed++; else failed++;
 
   if (test('the open/closed state survives being written and read back', () => {
     const config = schema.createDefaultConfig('sixview');
@@ -1377,55 +896,6 @@ async function runTests() {
     assert.strictEqual(reloaded.sites[0].enabled, true);
   })) passed++; else failed++;
 
-
-  if (await testAsync('the chat id is read from the latest message to the bot', async () => {
-    const token = `123456789:${'A'.repeat(35)}`;
-    const impl = fakeFetch((url, body) => {
-      assert.ok(url.endsWith('/getUpdates'));
-      // -1 asks for just the latest, even if earlier ones were consumed.
-      assert.strictEqual(body.offset, -1);
-      return {
-        ok: true,
-        result: [
-          { update_id: 1, message: { chat: { id: 111, first_name: 'old' }, text: 'first' } },
-          { update_id: 2, message: { chat: { id: 222, first_name: 'ゆな' }, text: 'テスト' } },
-        ],
-      };
-    });
-
-    const service = new DmService({
-      getConfig: () => ({ telegram: { enabled: false, chatId: '' }, sites: [] }),
-      getSite: () => null,
-      getContents: () => null,
-      getToken: () => token,
-    });
-    service.client.fetchImpl = impl;
-
-    const found = await service.discoverChatId(token);
-    assert.strictEqual(found.ok, true);
-    assert.strictEqual(found.chatId, '222', 'the most recent chat wins');
-    assert.strictEqual(found.from, 'ゆな');
-    service.stop();
-  })) passed++; else failed++;
-
-  if (await testAsync('an unaddressed bot says so rather than guessing an id', async () => {
-    const token = `123456789:${'A'.repeat(35)}`;
-    const service = new DmService({
-      getConfig: () => ({ telegram: { enabled: false, chatId: '' }, sites: [] }),
-      getSite: () => null,
-      getContents: () => null,
-      getToken: () => token,
-    });
-    service.client.fetchImpl = fakeFetch(() => ({ ok: true, result: [] }));
-
-    const empty = await service.discoverChatId(token);
-    assert.strictEqual(empty.ok, false);
-    assert.strictEqual(empty.reason, 'no-messages');
-
-    const bad = await service.discoverChatId('not-a-token');
-    assert.strictEqual(bad.reason, 'bad-token');
-    service.stop();
-  })) passed++; else failed++;
 
   // --- logins per tab ---
 
@@ -1584,10 +1054,88 @@ async function runTests() {
     assert.deepStrictEqual(schema.paneGroups(config), ['アフィ', '本垢']);
     assert.strictEqual(config.sites[0].memo.length, 200);
     assert.strictEqual(config.activeGroup, 'アフィ');
-    assert.deepStrictEqual(config.xWatch, { enabled: false, intervalMinutes: 60, notify: true });
+    assert.deepStrictEqual(config.xWatch, { enabled: false, intervalMinutes: 60 });
     assert.deepStrictEqual(schema.xAccountSites(config).map((site) => site.id), ['a', 'b', 'c'], 'the TOTP pane is no account');
     const noX = schema.normalizeConfig({ sites: config.sites, pageSets: [{ id: 'home', name: '02', url: '' }] }, 'msns');
     assert.deepStrictEqual(schema.xAccountSites(noX), [], 'without an X tab there are no X accounts');
+  })) passed++; else failed++;
+
+  if (test('the 02 build ships 02, X and Google tabs', () => {
+    const config = schema.createDefaultConfig('msns');
+    assert.deepStrictEqual(config.pageSets.map((set) => set.name), ['02', 'X', 'Google']);
+    assert.strictEqual(config.pageSets[2].url, 'https://www.google.com/');
+  })) passed++; else failed++;
+
+  if (test('a pane tied to one tab shows on that tab only, and shapes only that grid', () => {
+    const config = schema.normalizeConfig(
+      {
+        sites: [
+          { id: 'cast-1', name: 'キャスト1', url: 'https://m-sns.net/' },
+          { id: 'cast-2', name: 'キャスト2', url: 'https://m-sns.net/', onlyTab: 'home' },
+          { id: 'x-a', name: '@a', url: 'https://x.com/i/flow/login', onlyTab: 'x' },
+          { id: 'x-b', name: '@b', url: 'https://x.com/i/flow/login', onlyTab: 'x', enabled: false },
+          { id: 'lost', name: 'L', url: 'https://a.jp/', onlyTab: 'deleted-tab' },
+        ],
+        pageSets: [
+          { id: 'home', name: '02', url: '' },
+          { id: 'x', name: 'X', url: 'https://x.com/login' },
+          { id: 'google', name: 'Google', url: 'https://www.google.com/' },
+        ],
+      },
+      'msns'
+    );
+    const onTab = (tab) => {
+      const at = { ...config, activePageSet: tab };
+      return config.sites.filter((site) => schema.paneOnTab(at, site)).map((site) => site.id);
+    };
+    assert.strictEqual(config.sites[4].onlyTab, '', 'a pane tied to a deleted tab comes back on every tab');
+    assert.deepStrictEqual(onTab('home'), ['cast-1', 'cast-2', 'lost']);
+    assert.deepStrictEqual(onTab('x'), ['cast-1', 'x-a', 'lost'], 'a closed pane is on no tab');
+    assert.deepStrictEqual(onTab('google'), ['cast-1', 'lost']);
+    assert.strictEqual(schema.resolveColumns({ ...config, activePageSet: 'google' }), 2);
+    assert.deepStrictEqual(
+      schema.xAccountSites(config).map((site) => site.id),
+      ['cast-1', 'x-a', 'lost'],
+      'a pane that only shows on the 02 tab is not an X account'
+    );
+  })) passed++; else failed++;
+
+  if (test('a pane whose own page is X is an account even with no X tab', () => {
+    const config = schema.normalizeConfig(
+      {
+        sites: [
+          { id: 'cast-1', name: 'キャスト1', url: 'https://m-sns.net/' },
+          { id: 'x-a', name: '@a', url: 'https://x.com/i/flow/login' },
+        ],
+        pageSets: [{ id: 'home', name: '02', url: '' }],
+      },
+      'msns'
+    );
+    assert.deepStrictEqual(schema.xAccountSites(config).map((site) => site.id), ['x-a']);
+  })) passed++; else failed++;
+
+  if (test('a config from the Telegram days loads with that part dropped', () => {
+    const config = schema.normalizeConfig(
+      {
+        telegram: { enabled: true, chatId: '123', pollSeconds: 30, confirmBeforeSend: true },
+        xWatch: { enabled: true, intervalMinutes: 30, notify: true },
+        sites: [
+          {
+            id: 'a',
+            name: 'A',
+            url: 'https://m-sns.net/',
+            dm: { enabled: true, rowSelector: '.row' },
+            boost: { enabled: true, selector: '#b', notify: true },
+          },
+        ],
+      },
+      'msns'
+    );
+    assert.ok(!('telegram' in config), 'no Telegram block is kept');
+    assert.ok(!('dm' in config.sites[0]), 'no DM block is kept');
+    assert.ok(!('notify' in config.sites[0].boost));
+    assert.deepStrictEqual(config.xWatch, { enabled: true, intervalMinutes: 30 });
+    assert.strictEqual(config.sites[0].boost.selector, '#b', 'the rest of the pane is untouched');
   })) passed++; else failed++;
 
   /** A hidden window stand-in whose page answers the state and posts readers. */
@@ -1626,7 +1174,7 @@ async function runTests() {
     return { opened, openWindow };
   }
 
-  await testAsync('an account that goes wrong is reported once, and its recovery once', async () => {
+  await testAsync('an account that goes wrong shows as a problem, and its recovery as fine', async () => {
     const config = schema.normalizeConfig(
       {
         sites: [{ id: 'cast-1', name: 'キャスト1', url: 'https://m-sns.net/' }],
@@ -1636,33 +1184,28 @@ async function runTests() {
     );
     const pages = { 'cast-1': { state: { handle: 'willymatze' } } };
     const windows = fakeXWindows(pages);
-    const said = [];
+    const statuses = [];
     const service = new XService({
       getConfig: () => config,
       getSite: (id) => config.sites.find((site) => site.id === id) || null,
       openWindow: windows.openWindow,
-      announce: async (text) => said.push(text),
+      onStatus: (status) => statuses.push(status),
       wait: async () => {},
     });
 
     await service.checkAll();
     assert.strictEqual(service.status().accounts[0].state, 'ok');
-    assert.strictEqual(said.length, 0, 'a first look that is fine is not news');
 
     pages['cast-1'].state = { path: '/account/access', handle: '' };
     await service.checkOne('cast-1');
-    await service.checkOne('cast-1');
-    assert.strictEqual(said.length, 1, 'the same problem is only reported once');
-    assert.ok(/ロック/.test(said[0]) && /@willymatze/.test(said[0]), said[0]);
-
-    pages['cast-1'].state = { path: '/home', handle: '' };
-    await service.checkOne('cast-1');
-    assert.strictEqual(said.length, 1, 'a page that is still drawing says nothing');
+    const locked = service.status().accounts[0];
+    assert.strictEqual(locked.state, 'locked', 'the window is told, so the pane can show its red badge');
+    assert.strictEqual(locked.handle, 'willymatze', 'the handle seen earlier is kept');
+    assert.ok(statuses.length > 0, 'every look is pushed to the window');
 
     pages['cast-1'].state = { handle: 'willymatze' };
     await service.checkOne('cast-1');
-    assert.strictEqual(said.length, 2);
-    assert.ok(/正常/.test(said[1]));
+    assert.strictEqual(service.status().accounts[0].state, 'ok');
     assert.ok(windows.opened.every((win) => win.closed), 'every hidden window is closed again');
     assert.ok(windows.opened.every((win) => win.url === 'https://x.com/home'));
   }).then((ok) => (ok ? passed++ : failed++));

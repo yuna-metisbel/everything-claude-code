@@ -83,6 +83,7 @@ const BRANDS = {
     pageSets: [
       { id: HOME_PAGE_SET_ID, name: '02', url: '' },
       { id: 'x', name: 'X', url: 'https://x.com/login' },
+      { id: 'google', name: 'Google', url: 'https://www.google.com/' },
     ],
     sites: [
       { id: 'msns-shop', name: '02 店舗', url: 'https://m-sns.net/shop/login/' },
@@ -104,24 +105,6 @@ function getBrand(brandId) {
 }
 
 /**
- * Per-pane DM monitoring. Every selector is blank by default: they are filled
- * in by clicking the real elements in the pane (the picker), because no two
- * sites lay their message list out the same way.
- */
-const DEFAULT_DM = {
-  enabled: false,
-  openSelector: '',
-  rowSelector: '',
-  nameSelector: '',
-  previewSelector: '',
-  unreadSelector: '',
-  inputSelector: '',
-  sendSelector: '',
-  backSelector: '',
-  intervalSeconds: 90,
-};
-
-/**
  * Pressing the "boost" button for a pane.
  *
  * The site's own cooldown decides when the button is pressable, so this polls
@@ -137,22 +120,13 @@ const DEFAULT_BOOST = {
   // 0-24 covering the whole day. Equal values also mean "any time".
   fromHour: 0,
   toHour: 24,
-  notify: true,
 };
 
 /**
- * The Telegram side of the bridge. The bot token is NOT here - it lives in the
- * safeStorage vault next to the passwords, so the config file stays shareable.
+ * Vault key an older version kept a Telegram bot token under. The Telegram
+ * link is gone; the key is only known so a leftover token can be thrown away.
  */
-const DEFAULT_TELEGRAM = {
-  enabled: false,
-  chatId: '',
-  pollSeconds: 30,
-  confirmBeforeSend: true,
-};
-
-/** Vault key the bot token is stored under; not a real pane id. */
-const TELEGRAM_SECRET_ID = '__telegram__';
+const LEGACY_TELEGRAM_SECRET_ID = '__telegram__';
 
 const DEFAULT_AUTOFILL = {
   // On by default: with no credential saved for a pane nothing happens, so this
@@ -235,7 +209,6 @@ function normalizeBoost(raw) {
     minGapMinutes: clampNumber(source.minGapMinutes, 5, 1440, DEFAULT_BOOST.minGapMinutes),
     fromHour: clampNumber(source.fromHour, 0, 23, DEFAULT_BOOST.fromHour),
     toHour: clampNumber(source.toHour, 1, 24, DEFAULT_BOOST.toHour),
-    notify: toBoolean(source.notify, DEFAULT_BOOST.notify),
   };
 }
 
@@ -250,34 +223,6 @@ function normalizeAutofill(raw) {
     autoSubmit: toBoolean(source.autoSubmit, DEFAULT_AUTOFILL.autoSubmit),
     advanceWithoutPassword: toBoolean(source.advanceWithoutPassword, DEFAULT_AUTOFILL.advanceWithoutPassword),
     delayMs: clampNumber(source.delayMs, 0, 15000, DEFAULT_AUTOFILL.delayMs),
-  };
-}
-
-function normalizeDm(raw) {
-  const source = isPlainObject(raw) ? raw : {};
-  return {
-    enabled: toBoolean(source.enabled, DEFAULT_DM.enabled),
-    openSelector: toTrimmedString(source.openSelector),
-    rowSelector: toTrimmedString(source.rowSelector),
-    nameSelector: toTrimmedString(source.nameSelector),
-    previewSelector: toTrimmedString(source.previewSelector),
-    unreadSelector: toTrimmedString(source.unreadSelector),
-    inputSelector: toTrimmedString(source.inputSelector),
-    sendSelector: toTrimmedString(source.sendSelector),
-    backSelector: toTrimmedString(source.backSelector),
-    // 20s is the floor: polling a site harder than that is rude and buys
-    // nothing when messages arrive a few times a day.
-    intervalSeconds: Math.round(clampNumber(source.intervalSeconds, 20, 3600, DEFAULT_DM.intervalSeconds)),
-  };
-}
-
-function normalizeTelegram(raw) {
-  const source = isPlainObject(raw) ? raw : {};
-  return {
-    enabled: toBoolean(source.enabled, DEFAULT_TELEGRAM.enabled),
-    chatId: toTrimmedString(source.chatId),
-    pollSeconds: Math.round(clampNumber(source.pollSeconds, 5, 120, DEFAULT_TELEGRAM.pollSeconds)),
-    confirmBeforeSend: toBoolean(source.confirmBeforeSend, DEFAULT_TELEGRAM.confirmBeforeSend),
   };
 }
 
@@ -392,7 +337,7 @@ function credentialSlotIds(config) {
 }
 
 /**
- * Should the DM watcher and the boost presser stand down?
+ * Should the boost presser stand down?
  *
  * Away from home every pane shows some other site, where that pane's selectors
  * describe nothing - and a stray match could click something real.
@@ -408,7 +353,6 @@ function isPaneVisible(site) {
   return Boolean(site) && site.enabled !== false;
 }
 
-/** Enough selectors present to actually watch a pane's message list. */
 /** A pane whose boost button is on screen and configured to be pressed. */
 function boostIsUsable(site) {
   return Boolean(isPaneVisible(site) && site.boost && site.boost.enabled && site.boost.selector);
@@ -426,16 +370,6 @@ function withinHours(hour, fromHour, toHour) {
   if (!Number.isFinite(from) || !Number.isFinite(to) || from === to) return true;
   if (from < to) return hour >= from && hour < to;
   return hour >= from || hour < to;
-}
-
-function dmIsUsable(site) {
-  // A closed pane has no page loaded, so there is nothing to read.
-  return Boolean(isPaneVisible(site) && site.dm && site.dm.enabled && site.dm.rowSelector);
-}
-
-/** Enough selectors present to post a reply back into a pane. */
-function dmCanSend(site) {
-  return Boolean(dmIsUsable(site) && site.dm.inputSelector);
 }
 
 function normalizeSite(raw, index, usedIds) {
@@ -458,13 +392,16 @@ function normalizeSite(raw, index, usedIds) {
     // Stays on its own page whichever tab is showing - a code generator or a
     // memo that is needed while every other pane is on X.
     keepPage: toBoolean(source.keepPage, false),
+    // '' shows the pane on every tab; a tab id shows it on that tab only (an X
+    // account's own pane has no business on the 02 tab). Checked against the
+    // real tab list in normalizeConfig.
+    onlyTab: toTrimmedString(source.onlyTab).slice(0, 40),
     // A label to filter the grid by, and a note shown on the pane.
     group: toTrimmedString(source.group).slice(0, 30),
     memo: toTrimmedString(source.memo).slice(0, 200),
     zoomFactor: clampZoomOverride(source.zoomFactor),
     userAgent: toTrimmedString(source.userAgent),
     autofill: normalizeAutofill(source.autofill),
-    dm: normalizeDm(source.dm),
     boost: normalizeBoost(source.boost),
   };
 }
@@ -501,7 +438,7 @@ function duplicateSite(site, takenIds = []) {
 /**
  * Point an existing pane at a different site.
  *
- * A pane remembers where its login boxes are, where its DM rows are, and (in
+ * A pane remembers where its login boxes are, where its boost button is, and (in
  * the vault, which the caller clears separately) a password. All of that
  * describes the site the pane used to hold, so carrying it over to a different
  * site would mean typing one site's password into another's login form. Pass
@@ -522,7 +459,7 @@ function repointSite(site, { url, name, keep = false } = {}) {
 
   if (!keep) {
     site.autofill = normalizeAutofill(null);
-    site.dm = normalizeDm(null);
+    site.boost = normalizeBoost(null);
   }
 
   return { ok: true };
@@ -532,11 +469,11 @@ function repointSite(site, { url, name, keep = false } = {}) {
 function resolveColumns(config) {
   const explicit = config && config.layout ? Number(config.layout.columns) : 0;
   // Closed panes are not in the grid, so they must not shape it either; nor do
-  // panes of a group that is not being shown.
+  // panes of another tab, or of a group that is not being shown.
   const group = (config && config.activeGroup) || '';
   const count =
     config && Array.isArray(config.sites)
-      ? config.sites.filter((site) => isPaneVisible(site) && (!group || site.group === group)).length
+      ? config.sites.filter((site) => paneOnTab(config, site) && (!group || site.group === group)).length
       : 0;
   if (Number.isFinite(explicit) && explicit >= 1 && explicit <= MAX_PANES) return Math.floor(explicit);
   return AUTO_COLUMNS[count] || Math.ceil(Math.sqrt(Math.max(1, count)));
@@ -549,7 +486,6 @@ function createDefaultConfig(brandId = DEFAULT_BRAND) {
     layout: { columns: 0 },
     startup: { openAtLogin: false },
     defaults: { zoomFactor: 0.67, userAgent: '' },
-    telegram: { ...DEFAULT_TELEGRAM },
     pageSets: normalizePageSets(null, brandId),
     activePageSet: HOME_PAGE_SET_ID,
     sites: createDefaultSites(brandId),
@@ -599,6 +535,11 @@ function normalizeConfig(raw, brandId = DEFAULT_BRAND) {
     ? wantedSet
     : HOME_PAGE_SET_ID;
 
+  // A pane tied to a tab that was deleted would never be shown again.
+  for (const site of sites) {
+    if (site.onlyTab && !pageSets.some((set) => set.id === site.onlyTab)) site.onlyTab = '';
+  }
+
   return {
     version: CONFIG_VERSION,
     window: normalizeWindow(source.window),
@@ -608,7 +549,6 @@ function normalizeConfig(raw, brandId = DEFAULT_BRAND) {
       zoomFactor: clampNumber(defaults.zoomFactor, 0.25, 2, 0.67),
       userAgent: toTrimmedString(defaults.userAgent),
     },
-    telegram: normalizeTelegram(source.telegram),
     xWatch: normalizeXWatch(source.xWatch),
     pageSets,
     activePageSet,
@@ -618,17 +558,16 @@ function normalizeConfig(raw, brandId = DEFAULT_BRAND) {
   };
 }
 
-const DEFAULT_X_WATCH = { enabled: true, intervalMinutes: 60, notify: true };
+const DEFAULT_X_WATCH = { enabled: true, intervalMinutes: 60 };
 const X_WATCH_INTERVALS = [30, 60, 180, 360];
 
-/** The X account check: on, how often, and whether Telegram hears about it. */
+/** The X account check: on, and how often. */
 function normalizeXWatch(raw) {
   const source = isPlainObject(raw) ? raw : {};
   const interval = Number(source.intervalMinutes);
   return {
     enabled: toBoolean(source.enabled, DEFAULT_X_WATCH.enabled),
     intervalMinutes: X_WATCH_INTERVALS.includes(interval) ? interval : DEFAULT_X_WATCH.intervalMinutes,
-    notify: toBoolean(source.notify, DEFAULT_X_WATCH.notify),
   };
 }
 
@@ -650,16 +589,37 @@ function hostOfUrl(url) {
   }
 }
 
+/** Does this URL open X? */
+function isXUrl(url) {
+  return /(^|\.)(x|twitter)\.com$/.test(hostOfUrl(url));
+}
+
 /**
- * Panes that hold an X account: every pane that follows the tabs, as long as
- * one of the tabs opens X. A pane kept on its own page (a code generator) is
- * not an account.
+ * Panes that hold an X account: a pane whose own page is X, and - as long as
+ * one of the tabs opens X - every pane that follows the tabs onto it. A pane
+ * kept on its own page (a code generator), or one that only appears on a tab
+ * that is not X, is not an account.
  */
 function xAccountSites(config) {
   const sets = (config && config.pageSets) || [];
-  const hasXTab = sets.some((set) => /(^|\.)(x|twitter)\.com$/.test(hostOfUrl(set.url)));
-  if (!hasXTab) return [];
-  return ((config && config.sites) || []).filter((site) => site.enabled !== false && !site.keepPage && site.url);
+  const xTabIds = sets.filter((set) => isXUrl(set.url)).map((set) => set.id);
+  return ((config && config.sites) || []).filter((site) => {
+    if (site.enabled === false || site.keepPage || !site.url) return false;
+    if (isXUrl(site.url)) return true;
+    if (xTabIds.length === 0) return false;
+    return !site.onlyTab || xTabIds.includes(site.onlyTab);
+  });
+}
+
+/**
+ * Is this pane part of the tab that is showing? Closed panes never are; a pane
+ * with no tab of its own is on all of them.
+ */
+function paneOnTab(config, site) {
+  if (!isPaneVisible(site)) return false;
+  if (!site.onlyTab) return true;
+  const set = currentPageSet(config);
+  return !set || set.id === site.onlyTab;
 }
 
 /** Effective zoom for a pane: per-site override, else the global default. */
@@ -715,18 +675,14 @@ module.exports = {
   normalizePageSet,
   normalizePageSets,
   resolvePaneUrl,
-  DEFAULT_DM,
-  DEFAULT_TELEGRAM,
-  TELEGRAM_SECRET_ID,
+  LEGACY_TELEGRAM_SECRET_ID,
   DEFAULT_BOOST,
   boostIsUsable,
   withinHours,
-  dmCanSend,
-  dmIsUsable,
   isPaneVisible,
+  isXUrl,
+  paneOnTab,
   normalizeBoost,
-  normalizeDm,
-  normalizeTelegram,
   DEFAULT_BRAND,
   getBrand,
   DEFAULT_PANE_COUNT,

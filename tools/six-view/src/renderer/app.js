@@ -38,6 +38,8 @@ let maximizedSiteId = null;
 /** siteId -> group name, and the group being shown ('' = every pane). */
 const paneGroupOf = new Map();
 let activeGroup = '';
+/** Panes that belong to another tab than the one showing. */
+const offTab = new Set();
 /** The latest X account check, as the main process reported it. */
 let xStatus = null;
 
@@ -76,20 +78,31 @@ function applyMaximized() {
   grid.classList.toggle('is-maximized', Boolean(maximizedSiteId));
   for (const [id, pane] of panes) {
     const outOfGroup = Boolean(activeGroup) && paneGroupOf.get(id) !== activeGroup;
-    const hidden = maximizedSiteId ? id !== maximizedSiteId : outOfGroup;
+    const hidden = offTab.has(id) || (maximizedSiteId ? id !== maximizedSiteId : outOfGroup);
     pane.root.classList.toggle('is-hidden', hidden);
+    pane.root.classList.toggle('is-maximized-pane', id === maximizedSiteId);
   }
 }
 
-/** "すべて" plus one chip per group, when any pane has a group. */
+/** Is this pane part of the tab that is showing? */
+function onActiveTab(config, site) {
+  return site.enabled !== false && (!site.onlyTab || site.onlyTab === config.activePageSet);
+}
+
+/** "すべて" plus one chip per group, when a pane on this tab has a group. */
 function renderGroups(config) {
   const groups = [];
   for (const site of config.sites) {
-    if (site.enabled !== false && site.group && !groups.includes(site.group)) groups.push(site.group);
+    if (onActiveTab(config, site) && site.group && !groups.includes(site.group)) groups.push(site.group);
   }
   groupBar.textContent = '';
   groupBar.hidden = groups.length === 0;
   activeGroup = groups.includes(config.activeGroup) ? config.activeGroup : '';
+
+  const label = document.createElement('span');
+  label.className = 'groups-label';
+  label.textContent = 'グループで絞り込み';
+  groupBar.appendChild(label);
 
   for (const name of ['', ...groups]) {
     const chip = document.createElement('button');
@@ -156,11 +169,12 @@ function applyXStatus(status) {
   } else if (status && !status.enabled) {
     xStatusNote.textContent = '自動チェックはオフです（設定で変えられます）';
   } else {
-    xStatusNote.textContent = '自動でチェックしています。問題があれば Telegram にも通知します。';
+    xStatusNote.textContent = '自動でチェックしています。問題があるアカウントは赤く表示されます。';
   }
 }
 
 function toggleMaximized(siteId) {
+  if (offTab.has(siteId)) return;
   maximizedSiteId = maximizedSiteId === siteId ? null : siteId;
   applyMaximized();
 }
@@ -459,7 +473,8 @@ function renderClosedBar(closed) {
 }
 
 /**
- * The tabs that point every pane at one page.
+ * The tabs: 02, X, Google and so on. A tab shows the panes that belong to it,
+ * each opened on that tab's page (or on its own page, for the first tab).
  *
  * Only one tab is ever "on"; clicking another is the whole interaction, and
  * the panes reload from the config change that comes back.
@@ -475,9 +490,16 @@ function renderPageSets(config) {
     tab.type = 'button';
     tab.className = 'page-set';
     tab.textContent = set.name;
+    const count = config.sites.filter(
+      (site) => site.enabled !== false && (!site.onlyTab || site.onlyTab === set.id)
+    ).length;
+    const badge = document.createElement('span');
+    badge.className = 'page-set-count';
+    badge.textContent = String(count);
+    tab.appendChild(badge);
     tab.title = set.url
-      ? `すべてのパネルを ${set.url} にします`
-      : 'それぞれのパネルの最初のページに戻します';
+      ? `「${set.name}」のパネルを ${set.url} で開きます（${count} 画面）`
+      : `「${set.name}」のパネルを、それぞれの最初のページで開きます（${count} 画面）`;
     if (set.id === config.activePageSet) {
       tab.classList.add('is-active');
       tab.setAttribute('aria-current', 'page');
@@ -490,12 +512,38 @@ function renderPageSets(config) {
   }
 }
 
+/** A tab with no pane yet says so, instead of showing a blank window. */
+function renderEmptyTab(config, shown) {
+  let empty = grid.querySelector('.grid-empty');
+  if (shown > 0) {
+    if (empty) empty.remove();
+    return;
+  }
+  if (!empty) {
+    empty = document.createElement('div');
+    empty.className = 'grid-empty';
+    const title = document.createElement('strong');
+    const text = document.createElement('span');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-primary';
+    button.textContent = '設定を開く';
+    button.addEventListener('click', () => window.sixview.openSettings());
+    empty.append(title, text, button);
+    grid.appendChild(empty);
+  }
+  const sets = Array.isArray(config.pageSets) ? config.pageSets : [];
+  const tab = sets.find((set) => set.id === config.activePageSet);
+  empty.querySelector('strong').textContent = `「${tab ? tab.name : ''}」タブのパネルはまだありません`;
+  empty.querySelector('span').textContent = '設定の「パネル」で、このタブに出すパネルを追加してください。';
+}
+
 function render(bootstrap) {
   const { config, partitions } = bootstrap;
 
   grid.style.setProperty('--columns', String(bootstrap.columns || 3));
   document.querySelector('.brand-mark').textContent = String(
-    config.sites.filter((site) => site.enabled !== false).length
+    config.sites.filter((site) => onActiveTab(config, site)).length
   );
   if (bootstrap.appName) {
     document.querySelector('.brand-name').textContent = bootstrap.appName;
@@ -514,10 +562,13 @@ function render(bootstrap) {
   renderPageSets(config);
   paneGroupOf.clear();
   siteById.clear();
+  offTab.clear();
   for (const site of config.sites) {
     paneGroupOf.set(site.id, site.group || '');
     siteById.set(site.id, site);
+    if (site.enabled !== false && !onActiveTab(config, site)) offTab.add(site.id);
   }
+  if (maximizedSiteId && offTab.has(maximizedSiteId)) maximizedSiteId = null;
   renderGroups(config);
   const sets = Array.isArray(config.pageSets) ? config.pageSets : [];
   const homeTab = sets.find((set) => !set.url) || sets[0] || { id: '', name: 'ホーム' };
@@ -527,7 +578,10 @@ function render(bootstrap) {
   const visible = config.sites.filter((site) => site.enabled !== false);
   const closed = config.sites.filter((site) => site.enabled === false);
 
+  // Numbers count the panes of this tab, so they match what is on screen.
+  let shown = 0;
   visible.forEach((site, index) => {
+    const number = offTab.has(site.id) ? 0 : (shown += 1);
     const partition = partitions[site.id];
     const url = (bootstrap.paneUrls && bootstrap.paneUrls[site.id]) || '';
     let pane = panes.get(site.id);
@@ -539,11 +593,12 @@ function render(bootstrap) {
       const at = grid.children[index];
       if (at && at !== pane.root) grid.insertBefore(pane.root, at);
     }
-    pane.els.index.textContent = String(index + 1);
+    pane.els.index.textContent = String(number || index + 1);
     updatePaneShell(pane, site, partition, url);
-    // Only the group on screen is loaded. A pane of another group gives its
-    // page back - its login lives in its session, so it comes back signed in.
-    const inGroup = !activeGroup || (site.group || '') === activeGroup;
+    // Only the tab and group on screen are loaded. A pane of another tab or
+    // group gives its page back - its login lives in its session, so it comes
+    // back signed in.
+    const inGroup = !offTab.has(site.id) && (!activeGroup || (site.group || '') === activeGroup);
     if (inGroup) syncPaneContent(pane, site, partition, url);
     else unloadPane(pane);
 
@@ -568,8 +623,11 @@ function render(bootstrap) {
   }
 
   renderClosedBar(closed);
+  renderEmptyTab(config, shown);
 
-  if (!focusedSiteId && visible.length > 0) setFocused(visible[0].id);
+  if (focusedSiteId && offTab.has(focusedSiteId)) focusedSiteId = null;
+  const firstShown = visible.find((site) => !offTab.has(site.id));
+  if (!focusedSiteId && firstShown) setFocused(firstShown.id);
   applyMaximized();
   if (xStatus) applyXStatus(xStatus);
 }
