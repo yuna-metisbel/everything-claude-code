@@ -3727,8 +3727,10 @@ function modalDayAll(date){
       }).join("") + "</div></div>" : "") +
     '<div class="panel"><div class="rows" style="border-top:0">' +
     (S.members.length ? rows : '<div class="empty">メンバーがいません</div>') + "</div></div>",
-    '<button class="btn primary left" data-act="new-event" data-date="' + date + '">＋ 予定を入れる</button>' +
-    '<button class="btn" data-act="close-modal">閉じる</button>');
+    // left を付けない。スマホでは left のボタンが一番下に回る作りで、
+    // 「閉じる」より下に主役のボタンが来てしまう。
+    '<button class="btn" data-act="close-modal">閉じる</button>' +
+    '<button class="btn primary" data-act="new-event" data-date="' + date + '">＋ 予定を入れる</button>');
 }
 function modalDay(memberId, date){
   const m = member(memberId) || {}, d = dayOf(memberId, date) || {};
