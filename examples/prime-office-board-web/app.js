@@ -1327,7 +1327,8 @@ function noticeRow(n){
   return '<article class="note' + (n.pinned ? " pin" : "") + '">' +
     '<div class="note-top">' +
       (n.pinned ? '<span class="chip brass">重要</span>' : "") +
-      (meeting ? '<span class="chip cool">会議</span>' : "") + when +
+      (meeting ? '<span class="chip cool">会議</span>' : "") +
+      (n.who ? whoChip(n.who) : "") + when +
       (whenMore ? '<span class="note-when">' + h(whenMore) + "</span>" : "") +
     "</div>" +
     '<h3 class="note-title">' + h(n.title) + "</h3>" +
@@ -1374,17 +1375,30 @@ function sortedNotices(){
     return String(b.created_at || "").localeCompare(String(a.created_at || ""));
   });
 }
-// asEvent は、カレンダーの日から入れるとき。入れ物は同じ（notices）だが、
-// 「お知らせを書く」のではなく「その日に予定を入れる」つもりで開くので見出しを変える。
+// asEvent は、カレンダーから入れる「予定」。整体・税理士相談のような小さい用事で、
+// 掲示板に貼るものではないので、お知らせの一覧には出さず（kind='event'）、
+// 種類も聞かない。代わりに「誰の予定か」を選ぶ。
 function modalNotice(n, asEvent){
   n = n || {};
   const isMeeting = n.kind === "meeting";
-  showModal(n.id ? (isMeeting ? "会議を編集" : "お知らせを編集") : (asEvent ? "予定を入れる" : "お知らせ・会議を追加"),
+  showModal(asEvent ? (n.id ? "予定を直す" : "予定を入れる")
+            : n.id ? (isMeeting ? "会議を編集" : "お知らせを編集") : "お知らせ・会議を追加",
     '<div class="fields">' +
-    '<label class="f">種類<select id="nt_kind">' +
-      '<option value="notice"' + (isMeeting ? "" : " selected") + ">お知らせ・共通予定</option>" +
-      '<option value="meeting"' + (isMeeting ? " selected" : "") + ">会議</option></select></label>" +
-    '<label class="f">見出し<input type="text" id="n_title" maxlength="80" value="' + h(n.title || "") + '" placeholder="例：全体ミーティング / 新人スタッフが入りました"></label>' +
+    (asEvent
+      // 種類は聞かずに決め打ちする。欄が無いと保存のときに拾えないので隠して持つ。
+      ? '<input type="hidden" id="nt_kind" value="event">' +
+        '<label class="f">誰の予定<select id="nt_who">' +
+          // 新しく入れるときは自分。たいていは自分の用事で、違うときだけ選び直す。
+          (function(cur){
+            return '<option value=""' + (cur ? "" : " selected") + ">みんな</option>" +
+              S.members.map(function(m){
+                return '<option value="' + h(m.id) + '"' + (cur === m.id ? " selected" : "") + ">" +
+                  h(m.name) + "</option>"; }).join("");
+          })(n.id ? (n.who || "") : (n.who || (S.me ? S.me.id : ""))) + "</select></label>"
+      : '<label class="f">種類<select id="nt_kind">' +
+        '<option value="notice"' + (isMeeting ? "" : " selected") + ">お知らせ・共通予定</option>" +
+        '<option value="meeting"' + (isMeeting ? " selected" : "") + ">会議</option></select></label>") +
+    '<label class="f">見出し<input type="text" id="n_title" maxlength="80" value="' + h(n.title || "") + '" placeholder="' + h(asEvent ? "例：整体 / 税理士相談 / 歯医者" : "例：全体ミーティング / 新人スタッフが入りました") + '"></label>' +
     '<div class="fields two">' +
       '<label class="f">日付（お知らせだけなら空でも可）<input type="date" id="n_date" value="' + h(n.date || "") + '"></label>' +
       // 「17時以降」「夕方」のように決まりきらないことのほうが多い。
@@ -1413,6 +1427,9 @@ async function saveNoticeFromModal(id){
     url: valOf("n_url"), pinned: !!(pin && pin.checked), updated_at: nowIso(),
     kind: valOf("nt_kind") || "notice", at_time: valOf("nt_time"),
     place: valOf("nt_place"), decided: valOf("nt_decided") };
+  // 「誰の」は予定の画面にしか無い。お知らせを直すときに消してしまわないよう、
+  // 欄があるときだけ触る。
+  if (el("nt_who")) body.who = valOf("nt_who") || null;
   if (id) await run(sb.from("notices").update(body).eq("id", id), "保存しました");
   else { body.created_by = S.me.id; await run(sb.from("notices").insert(body), "登録しました"); }
   closeModal();
@@ -1499,7 +1516,8 @@ function viewHome(){
   const wanted = wantedTasks().sort((a,b) => (a.due||"9").localeCompare(b.due||"9"));
   const bills = unpaid().sort((a,b) => (a.due||"9").localeCompare(b.due||"9")).slice(0, 4);
   const load = S.members.map(m => ({ m: m, n: openTasks().filter(t => t.assignee === m.id).length }));
-  const all = sortedNotices();
+  // カレンダーの予定（整体・相談など）は掲示板に貼るものではないので、ここには出さない。
+  const all = sortedNotices().filter(function(n){ return n.kind !== "event"; });
   const notices = all.filter(function(n){ return !noticeDone(n) && !noticeFar(n); });
   const done = all.filter(noticeDone);
   const far = all.filter(noticeFar);
@@ -1789,7 +1807,12 @@ function monthCell(ym, d, t){
     '<button class="mc-in" data-act="open-day" data-date="' + date + '" aria-label="' + h(date) + '">' +
       '<span class="mc-d">' + d + "</span>" +
       nt.map(function(x){
-        return '<span class="mc-nt' + (x.kind === "meeting" ? " meet" : "") + '">' +
+        const w = member(x.who);
+        // マスが狭くて切れるので、名前を先に出す。切れても「誰の」だけは残る。
+        const full = (w ? w.name + " ・ " : "") + (x.at_time ? x.at_time + " " : "") + x.title;
+        return '<span class="mc-nt' + (x.kind === "meeting" ? " meet" : "") + '"' +
+          (w ? ' style="border-left:3px solid ' + h(w.color) + ';padding-left:4px"' : "") +
+          ' title="' + h(full) + '">' + (w ? h(w.name) + " " : "") +
           h(x.at_time ? x.at_time + " " : "") + h(x.title) + "</span>"; }).join("") +
       // やることの期限。お知らせとは別の見た目にして、混ぜて読まないようにする。
       tk.map(function(x){
@@ -4623,7 +4646,10 @@ document.addEventListener("click", async function(ev){
       case "new-notice": modalNotice(null); break;
       // カレンダーの日から入れる予定。入れ物はお知らせと同じで、日付を入れて開く。
       case "new-event": modalNotice({ date: btn.dataset.date || "" }, true); break;
-      case "edit-notice": modalNotice(S.notices.find(x => x.id === id)); break;
+      case "edit-notice": {
+        const n = S.notices.find(x => x.id === id);
+        modalNotice(n, !!n && n.kind === "event"); break;
+      }
       case "save-notice": await saveNoticeFromModal(id); break;
       case "del-notice": await run(sb.from("notices").delete().eq("id", id), "削除しました"); closeModal(); break;
       case "shop-kind": S.shopKind = btn.dataset.v; ls("prime.shopKind", S.shopKind); render(); return;
