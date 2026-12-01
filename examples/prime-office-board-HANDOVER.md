@@ -257,6 +257,8 @@ Render はどれも workspace `tea-dau5b2jncjis73aqtfeg`、上記ブランチか
 - **`notices` に `who uuid` を足した**（`references public.members(id) on delete set null`、
   null は「みんなの予定」）。マイグレーションは
   `prime-office-board-supabase/migrations/20261201034500_notices_who.sql`。
+  **`kind` の check も直している。** `notice/meeting/memo` しか通さない制約が付いていて、
+  これを足さないと保存が `23514 notices_kind_check` で弾かれる（1回踏んだ）。
   **3つのプロジェクトぜんぶに入れてある**（リーブルゲートはキーチェーンの CLI
   トークン経由、しろspa と藤澤家はダッシュボードにログインした状態で
   Management API の `/database/query`。アカウントが別なので CLI からは見えない）。
@@ -274,6 +276,11 @@ Render はどれも workspace `tea-dau5b2jncjis73aqtfeg`、上記ブランチか
 - カレンダーのマスは、予定の**左に本人の色の線**を引き、**名前から**書く
   （`名前 時間 見出し`）。マスが狭くて切れても「誰の」は残る。`title` には全文。
   一覧の1件（`noticeRow`）には `whoChip` を出す。
+- 確かめたこと（リーブルゲートの本番）：種類が出ない／既定が自分になる／
+  保存するとマスに「ゆうな 10:00 整体」と本人の色の線で出る／誰のかを
+  くにひろに変えると名前も色も変わる／ホームのお知らせには出ない／
+  普通のお知らせを編集すると今までどおり種類が出て `who` の欄は出ない／削除で消える。
+  テスト行は消してある（`kind='event'` の行が0件であることも確認）。
 
 ### Supabase の組織とお金
 
