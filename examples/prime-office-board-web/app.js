@@ -1374,10 +1374,12 @@ function sortedNotices(){
     return String(b.created_at || "").localeCompare(String(a.created_at || ""));
   });
 }
-function modalNotice(n){
+// asEvent は、カレンダーの日から入れるとき。入れ物は同じ（notices）だが、
+// 「お知らせを書く」のではなく「その日に予定を入れる」つもりで開くので見出しを変える。
+function modalNotice(n, asEvent){
   n = n || {};
   const isMeeting = n.kind === "meeting";
-  showModal(n.id ? (isMeeting ? "会議を編集" : "お知らせを編集") : "お知らせ・会議を追加",
+  showModal(n.id ? (isMeeting ? "会議を編集" : "お知らせを編集") : (asEvent ? "予定を入れる" : "お知らせ・会議を追加"),
     '<div class="fields">' +
     '<label class="f">種類<select id="nt_kind">' +
       '<option value="notice"' + (isMeeting ? "" : " selected") + ">お知らせ・共通予定</option>" +
@@ -1795,6 +1797,10 @@ function monthCell(ym, d, t){
       who +
     "</button></td>";
 }
+// ＋ から入れるときの日付。今月を見ているなら今日、ほかの月ならその月の1日。
+function schedAddDate(){
+  return S.month === today().slice(0, 7) ? today() : S.month + "-01";
+}
 function viewSched(){
   const ym = S.month, n = daysInMonth(ym), t = today();
   const label = ym.slice(0, 4) + "年" + Number(ym.slice(5, 7)) + "月";
@@ -1826,6 +1832,8 @@ function viewSched(){
 
   return '<section class="sec"><div class="sec-head"><h2>' + h(label) + "</h2>" +
     '<span class="hint">日を押すと、その日の全員の動きが出ます。やることの期限も出ます。</span>' +
+    '<div class="btn-row"><button class="btn primary" data-act="new-event" data-date="' +
+      schedAddDate() + '">＋ 予定を入れる</button></div>' +
     '<div class="btn-row who-nav">' +
     ["all", "me"].map(function(v){
       return '<button class="btn sm' + (schedWho() === v ? " primary" : "") +
@@ -3719,6 +3727,7 @@ function modalDayAll(date){
       }).join("") + "</div></div>" : "") +
     '<div class="panel"><div class="rows" style="border-top:0">' +
     (S.members.length ? rows : '<div class="empty">メンバーがいません</div>') + "</div></div>",
+    '<button class="btn primary left" data-act="new-event" data-date="' + date + '">＋ 予定を入れる</button>' +
     '<button class="btn" data-act="close-modal">閉じる</button>');
 }
 function modalDay(memberId, date){
@@ -4610,6 +4619,8 @@ document.addEventListener("click", async function(ev){
       case "show-sign": modalSignView(id, btn.dataset.who); return;
       case "print-sign": window.print(); return;
       case "new-notice": modalNotice(null); break;
+      // カレンダーの日から入れる予定。入れ物はお知らせと同じで、日付を入れて開く。
+      case "new-event": modalNotice({ date: btn.dataset.date || "" }, true); break;
       case "edit-notice": modalNotice(S.notices.find(x => x.id === id)); break;
       case "save-notice": await saveNoticeFromModal(id); break;
       case "del-notice": await run(sb.from("notices").delete().eq("id", id), "削除しました"); closeModal(); break;
