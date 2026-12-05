@@ -33,6 +33,10 @@ window.BOARD_CONFIG = {
   contracts: true,
   taskProgress: true,
 
+  // シフト提出・勤怠・営業リストの別アプリ（同じ Supabase・同じログイン方法）。
+  // 入れたボードだけ、スタッフ拠点とスタッフの入り口にボタンが出る。
+  staffApp: { url: "https://libregate-kintai.vercel.app/", label: "シフト・勤怠・営業アプリを開く" },
+
   // 関わっている会社のボードへの入り口。ホームの右側に出る。
   // 増やすときはここに1行足すだけ（相手のボードは何も変えない）。
   clientsTitle: "関わっている会社のボード",

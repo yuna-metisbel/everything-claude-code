@@ -36,6 +36,9 @@ const TASK_PROGRESS = !!CONFIG.taskProgress;
 const CLIENTS = (Array.isArray(CONFIG.clients) ? CONFIG.clients : [])
   .filter(c => c && c.name && /^https?:\/\//i.test(String(c.url || "")));
 const CLIENTS_TITLE = String(CONFIG.clientsTitle || "").trim() || "関わっている会社のボード";
+// 別に作ったスタッフ向けアプリ（config.js の staffApp）。同じ Supabase を使うボードだけ入れる。
+// 入れていないボードには何も出ない。
+const STAFF_APP = CONFIG.staffApp && /^https:\/\//i.test(String(CONFIG.staffApp.url || "")) ? CONFIG.staffApp : null;
 // 盤の色の既定（spring / summer / autumn / winter）。ボードの「設定 → 色」で
 // 選んでいないあいだだけ効く。入れなければ今までどおり秋（金茶）。
 const CONFIG_SEASON = String(CONFIG.season || "").trim();
@@ -1033,10 +1036,10 @@ function render(){
   v.className = "wrap";
   if (staff){
     renderStaffBar(); renderStaffTabs();
-    v.innerHTML = S.siteTab === "key" ? viewKey()
+    v.innerHTML = staffAppLink((curSite() || {}).code) + (S.siteTab === "key" ? viewKey()
       : S.siteTab === "todo"  ? viewTasks()
       : S.siteTab === "shift" ? viewShift()
-      : viewAtt();
+      : viewAtt());
     if (S.siteTab === "shift") scrollShiftToToday();
     return;
   }
@@ -2325,6 +2328,7 @@ function viewSiteGate(){
   return '<div class="gate"><div class="gate-card">' +
     '<div class="brand" style="display:flex"><span class="mark">' + h(BRAND) + '</span><span class="sub">' + h(g.name) + "</span></div>" +
     "<h1>" + h(g.name) + " スタッフ</h1>" +
+    staffAppLink(S.siteCode) +
     (showUp
       ? '<p class="lead">名前と、自分で決めた暗証番号（4桁）を登録してください。<br>' +
           "次からはその2つで入れます。</p>" +
@@ -2556,6 +2560,13 @@ function modalShift(staffId, date){
 }
 
 /* ---------------------------- 本部から見る拠点タブ ---------------------------- */
+// code を渡すとスタッフの入り口（?s=コード）で開く。本部は付けずに管理ログインで開く。
+function staffAppLink(code){
+  if (!STAFF_APP) return "";
+  const url = STAFF_APP.url + (code ? "?s=" + encodeURIComponent(code) : "");
+  return '<a class="btn primary" style="display:block;text-align:center;text-decoration:none;margin:0 0 12px" href="' +
+    h(url) + '" target="_blank" rel="noopener noreferrer">' + h(STAFF_APP.label || "アプリを開く") + " ↗</a>";
+}
 function viewSites(){
   if (!S.sites.length){
     return '<section class="sec"><div class="sec-head"><h2>スタッフ拠点</h2>' +
@@ -2566,6 +2577,7 @@ function viewSites(){
   const tabs = siteTabs();
   return '<section class="sec"><div class="sec-head"><h2>スタッフ拠点</h2>' +
       '<div class="btn-row"><button class="btn" data-act="new-site">＋ 拠点</button></div></div>' +
+    staffAppLink("") +
     '<div class="site-switch">' + S.sites.map(function(t){
       return '<button class="btn sm' + (t.id === S.siteId ? " primary" : "") + '" data-act="pick-site" data-id="' + h(t.id) + '">' +
         h(t.name) + (t.open ? "" : " <span style=\"opacity:.7\">停止中</span>") + "</button>"; }).join("") + "</div>" +
